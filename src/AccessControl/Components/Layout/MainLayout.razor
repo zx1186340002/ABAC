@@ -1,0 +1,30 @@
+@inherits LayoutComponentBase
+@inject JwtAuthenticationStateProvider Auth
+@inject NavigationManager Navigation
+
+<div class="shell">
+    <aside>
+        <a class="brand" href="/">AC<span>权限管理中心</span></a>
+        <div class="nav-label">工作空间</div>
+        <nav>
+            <NavLink href="/" Match="NavLinkMatch.All">概览</NavLink>
+            <AuthorizeView Policy="PERM:user:view"><NavLink href="/users">用户管理</NavLink></AuthorizeView>
+            <AuthorizeView><Authorized Context="adminState">
+                @if (IsSuperAdmin) { <NavLink href="/roles">角色与权限</NavLink> }
+            </Authorized></AuthorizeView>
+        </nav>
+        <div class="sidebar-footer"><span class="status-dot"></span> SQLite · 本地数据库<br />JWT + SecurityStamp</div>
+    </aside>
+    <div class="workspace">
+        <header><span>身份与访问控制</span><AuthorizeView><Authorized Context="state"><span>@state.User.Identity?.Name <button class="quiet" @onclick="Logout">退出所有会话</button></span></Authorized><NotAuthorized><a href="/login">登录</a></NotAuthorized></AuthorizeView></header>
+        <main>@Body</main>
+    </div>
+</div>
+
+@code {
+    [Inject] private CurrentUserContext Current { get; set; } = null!;
+    [Inject] private UserAuthSnapshotService Snapshots { get; set; } = null!;
+    private bool IsSuperAdmin;
+    protected override async Task OnParametersSetAsync() => IsSuperAdmin = (await Snapshots.GetAsync(Current.Principal))?.IsSuperAdmin == true;
+    private async Task Logout() { await Auth.LogoutAsync(); Navigation.NavigateTo("/login"); }
+}

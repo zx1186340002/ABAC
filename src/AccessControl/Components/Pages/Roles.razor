@@ -1,0 +1,52 @@
+@page "/roles"
+@attribute [Authorize(Policy = "PERM:role:manage")]
+@inject RoleManagementService Service
+@inject IJSRuntime JS
+
+<PageTitle>角色与权限 · 权限管理中心</PageTitle>
+<div class="page-heading"><div><div class="eyebrow">AUTHORIZATION</div><h1>角色与权限</h1><p class="muted">定义功能权限与对应的数据范围。多角色按权限分别合并范围。</p></div><button class="primary" @onclick="NewRole">＋ 新建角色</button></div>
+@if (_error is not null) { <p class="notice error" role="alert">@_error</p> }
+@if (_message is not null) { <p class="notice success" role="status">@_message</p> }
+<div class="two-column"><section class="card"><h2>角色列表</h2>
+    @foreach (var role in _roles) { <button class="role-item" @onclick="() => Edit(role)"><strong>@role.Name</strong><span class="muted">@role.Code · @ScopeName(role.DataScope) · @(role.IsEnabled ? "启用" : "停用")</span></button> }
+    @if (_roles.Count == 0) { <p class="muted">尚无角色。</p> }
+</section><section class="card"><h2>@(_id is null ? "新建角色" : "编辑角色")</h2>
+    <label>角色编码<input @bind="_code" maxlength="64" /></label><label>角色名称<input @bind="_name" maxlength="64" /></label>
+    <label>数据范围<select @bind="_scope">@foreach (var scope in Enum.GetValues<DataScope>()) { <option value="@scope">@ScopeName(scope)</option> }</select></label>
+    <label class="check"><input type="checkbox" @bind="_enabled" />启用角色</label>
+    <hr /><h3>功能权限</h3><div class="permission-tree">
+        @foreach (var parent in _permissions.Where(p => p.ParentId is null))
+        {
+            <label class="check"><input type="checkbox" checked="@_selected.Contains(parent.Id)" @onchange="e => Toggle(parent.Id, (bool)e.Value!)" /><strong>@parent.Name</strong><code>@parent.Code</code></label>
+            @foreach (var child in _permissions.Where(p => p.ParentId == parent.Id)) { <label class="check child"><input type="checkbox" checked="@_selected.Contains(child.Id)" @onchange="e => Toggle(child.Id, (bool)e.Value!)" />@child.Name<code>@child.Code</code></label> }
+        }
+    </div>
+    <p class="muted small">“按主体属性”使用用户的 DepartmentCode 标签过滤用户列表；SceneCode 等标签保留供未来业务使用。标记“超管”的能力仍受服务端超管限制。</p>
+    <div class="toolbar"><button class="primary" @onclick="Save" disabled="@_busy">保存角色</button>@if (_id is not null) { <button class="danger" @onclick="Delete" disabled="@_busy">删除角色</button> }</div>
+    <p class="muted small">保存或删除将撤销此角色下所有用户的旧会话。</p>
+</section></div>
+
+@code {
+    private List<RoleRow> _roles = []; private List<PermissionRow> _permissions = []; private HashSet<Guid> _selected = [];
+    private Guid? _id; private string _code = "", _name = ""; private DataScope _scope = DataScope.Self;
+    private bool _enabled = true, _busy; private string? _error, _message;
+    protected override async Task OnInitializedAsync() => await Run(async () => { await Load(); _permissions = await Service.PermissionsAsync(); });
+    private async Task Load() => _roles = await Service.ListAsync();
+    private void NewRole() { _id = null; _code = _name = ""; _scope = DataScope.Self; _enabled = true; _selected = []; }
+    private void Edit(RoleRow role) { _id = role.Id; _code = role.Code; _name = role.Name; _scope = role.DataScope; _enabled = role.IsEnabled; _selected = role.PermissionIds.ToHashSet(); }
+    private void Toggle(Guid id, bool selected) { if (selected) _selected.Add(id); else _selected.Remove(id); }
+    private Task Save() => Run(async () => { await Service.SaveAsync(_id, _code, _name, _scope, _enabled, _selected.ToArray()); NewRole(); await Load(); _message = "角色已保存，关联用户的旧会话已撤销。"; });
+    private Task Delete() => Run(async () => {
+        if (!await JS.InvokeAsync<bool>("confirm", $"确定删除角色 {_name}？")) return;
+        await Service.DeleteAsync(_id!.Value); NewRole(); await Load(); _message = "角色已删除。";
+    });
+    private async Task Run(Func<Task> action)
+    {
+        if (_busy) return; _busy = true; _error = _message = null;
+        try { await action(); }
+        catch (AppException ex) { _error = ex.Message; }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException) { _error = "保存失败，请刷新后重试。"; }
+        finally { _busy = false; }
+    }
+    private static string ScopeName(DataScope scope) => scope switch { DataScope.All => "全部", DataScope.SubjectAttributes => "按主体属性", DataScope.Department => "本部门", _ => "仅本人" };
+}

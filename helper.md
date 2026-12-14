@@ -146,3 +146,177 @@ PDP 负责“决定能不能做”，PEP 负责“确保这个决定被执行”
   
 
 # ASP.NET Core 的实现方式
+
+`ASP.NET Core Identity`提供用于处理身份验证、授权和标识管理的 API。 通过 API，可以使用基于 cookie 身份验证保护 Web API 后端的终结点。 基于令牌的选项适用于无法使用 Cookie 的客户端，但在使用此选项时，你负责确保令牌保持安全。 建议对基于浏览器的应用程序使用 Cookie，因为默认情况下，浏览器会自动处理它们，而不会将它们公开给 JavaScript。
+
+## 代码演示
+```
+// 1.1 向容器添加 Identity 服务
+builder.Services.AddAuthorization();
+
+ // 1.2 激活 Identity API
+builder.Services.AddIdentityApiEndpoints<IdentityUser>()
+    .AddEntityFrameworkStores<ApplicationDbContext>();
+
+// 1.3 映射 Identity 路由
+ app.MapIdentityApi<IdentityUser>();
+
+
+```
+
+## 三种策略的具体实现方式  
+| 方式 | 定义 | 判断逻辑由谁编写 | 适用场景 |
+|---|---|---|---|
+| `RequireClaim` | 使用框架内置要求检查声明 | 框架已经实现 | 声明存在、声明值匹配 |
+| `RequireAssertion` | 使用一个返回布尔结果的函数检查条件 | 你直接写在策略配置中 | 简短的计算或组合条件 |
+| 自定义 `Requirement + Handler` | 用要求描述规则，用处理程序执行检查 | 你编写独立类 | 复杂逻辑、查询数据库、规则复用 |
+
+
+### 一、RequireClaim：使用框架已经写好的声明检查。
+定义：检查当前用户是否具有某种声明，或者该声明的值是否属于允许列表。   
+在 Program.cs 中注册：   
+```
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("FinanceByClaim", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.RequireClaim("Department", "Finance");
+    });
+});
+它检查：
+用户已登录
+    AND
+存在 Department = Finance 声明
+常见写法：
+// 只检查声明是否存在，不检查值。
+policy.RequireClaim("EmployeeNumber");
+
+// 检查声明值。
+policy.RequireClaim("Department", "Finance");
+
+// 多个允许值：Finance 或 HR，任意一个即可。
+policy.RequireClaim("Department", "Finance", "HR");
+```
+特点：代码最少，不需要自己编写检查类。 框架内部已经提供了相应的 Requirement 和 Handler。声明授权文档  
+### 二、RequireAssertion：直接写一段判断函数。
+定义：由开发者提供一个判断函数，返回 true 表示该要求通过，返回 false 表示该要求未满足。
+同样的规则可以这样写：  
+```
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("FinanceByAssertion", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+
+        policy.RequireAssertion(context =>
+            context.User.HasClaim("Department", "Finance"));
+    });
+});
+这里：
+context.User.HasClaim("Department", "Finance")
+返回 bool，供框架判断这个要求是否通过。
+它比 RequireClaim 灵活，可以表达组合条件。例如：
+已登录，并且是管理员，或者属于财务部门。
+
+options.AddPolicy("ManageFinance", policy =>
+{
+    policy.RequireAuthenticatedUser();
+
+    policy.RequireAssertion(context =>
+        context.User.IsInRole("Admin") ||
+        context.User.HasClaim("Department", "Finance"));
+});
+```
+
+逻辑是：  
+已经登录 AND（管理员 OR 财务部门）  
+特点：不必创建独立类，适合一小段就能写清的规则。 判断过长、需要注入业务服务时，通常改用 Handler 更容易维护。
+### 三、自定义 Requirement + Handler：把规则拆成独立类。   
+
+定义：  
+- Requirement 描述“需要满足什么条件”，可以携带参数。  
+- Handler 执行“怎样判断条件是否满足”。  
+同样的部门规则，可以拆成以下三步。  
+首先定义要求：  
+```
+using Microsoft.AspNetCore.Authorization;
+
+public class DepartmentRequirement(string department)
+    : IAuthorizationRequirement
+{
+    public string Department { get; } = department;
+}
+例如：
+new DepartmentRequirement("Finance")
+表示要求用户属于财务部门。它只是保存规则参数，没有执行检查。
+然后编写 Handler：
+using Microsoft.AspNetCore.Authorization;
+
+public class DepartmentHandler
+    : AuthorizationHandler<DepartmentRequirement>
+{
+    protected override Task HandleRequirementAsync(
+        AuthorizationHandlerContext context,
+        DepartmentRequirement requirement)
+    {
+        if (context.User.HasClaim(
+            "Department", requirement.Department))
+        {
+            context.Succeed(requirement);
+        }
+
+        return Task.CompletedTask;
+    }
+}
+这里：
+context.Succeed(requirement);
+表示这项部门要求通过。
+最后注册策略和 Handler：
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("FinanceByHandler", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.Requirements.Add(
+            new DepartmentRequirement("Finance"));
+    });
+});
+
+builder.Services.AddSingleton<
+    IAuthorizationHandler, DepartmentHandler>();
+这个简单例子用 RequireClaim 就足够了。 特意拆成自定义类，是为了展示它的结构。
+当规则变成下面这样时，自定义 Handler 更有价值：
+读取当前用户 ID
+    ↓
+查询数据库中的员工记录
+    ↓
+检查员工是否在职
+    ↓
+检查所属部门
+    ↓
+检查目标报表是否属于允许访问的区域
+Handler 可以通过构造函数注入所需的数据库或业务服务。若依赖 DbContext 等作用域服务，应使用合适的作用域注册，而不是单例。
+三种方式定义完成后，使用方式一致。
+Blazor 路由页面使用策略名称：
+@page "/finance"
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize(Policy = "FinanceByClaim")]
+换成另外两个策略名，也可以采用同样写法：
+FinanceByAssertion
+FinanceByHandler
+服务器业务服务中使用：
+var result = await authorizationService.AuthorizeAsync(
+    user,
+    resource: null,
+    policyName: "FinanceByClaim");
+
+if (!result.Succeeded)
+{
+    throw new UnauthorizedAccessException("没有财务访问权限。");
+}
+
+// 通过检查后，继续执行财务业务。
+这里假设应用已经配置身份验证，user 来自可信的当前身份；授权服务通过依赖注入取得。
+```
+

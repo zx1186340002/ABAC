@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- This repository uses SHA-256 Git object IDs, unsupported by SDK SourceLink's SHA-1 validator. -->
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
+</Project>

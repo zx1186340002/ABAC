@@ -1,0 +1,30 @@
+@page "/login"
+@inject JwtAuthenticationStateProvider Auth
+@inject NavigationManager Navigation
+
+<PageTitle>登录 · 权限管理中心</PageTitle>
+<div class="login-wrap"><section class="card login-card">
+    <div class="eyebrow">WELCOME BACK</div><h1>登录管理中心</h1><p class="muted">使用账号访问你的工作空间。</p>
+    <EditForm Model="_model" OnSubmit="LoginAsync" FormName="login">
+        <label>用户名<InputText @bind-Value="_model.UserName" autocomplete="username" maxlength="64" /></label>
+        <label>密码<InputText @bind-Value="_model.Password" type="password" autocomplete="current-password" maxlength="128" /></label>
+        @if (_error is not null) { <p class="error" role="alert">@_error</p> }
+        <button class="primary full" disabled="@_busy">@(_busy ? "登录中…" : "登录")</button>
+    </EditForm>
+    <p class="muted small">首次启动的管理员密码见服务器 App_Data/bootstrap-admin.txt。</p>
+</section></div>
+
+@code {
+    private readonly LoginModel _model = new();
+    private bool _busy; private string? _error;
+    private async Task LoginAsync()
+    {
+        if (_busy) return;
+        _busy = true; _error = null;
+        try { await Auth.LoginAsync(_model.UserName, _model.Password); Navigation.NavigateTo("/"); }
+        catch (AppException ex) { _error = ex.Message; }
+        catch (JSException) { _error = "无法保存会话，请使用 localhost 或 HTTPS 并允许浏览器存储。"; }
+        finally { _busy = false; _model.Password = ""; }
+    }
+    private sealed class LoginModel { public string UserName { get; set; } = ""; public string Password { get; set; } = ""; }
+}
