@@ -1,0 +1,36 @@
+@page "/"
+@attribute [Authorize]
+@inject CurrentUserContext Current
+@inject UserAuthSnapshotService Snapshots
+@inject UserManagementService Users
+@inject NavigationManager Navigation
+
+<PageTitle>概览 · 权限管理中心</PageTitle>
+<div class="eyebrow">ACCESS CONTROL</div><h1>你好，@Current.Principal.Identity?.Name</h1>
+<p class="muted">在一个地方管理账号、角色与数据访问范围。</p>
+<div class="stats"><div class="card"><span>认证方式</span><strong>JWT</strong><small>安全戳实时核验</small></div><div class="card"><span>授权模型</span><strong>RBAC + ABAC</strong><small>功能权限与数据范围</small></div><div class="card"><span>当前部门</span><strong>@(_subject?.DepartmentCode is { Length: > 0 } dept ? dept : "未分配")</strong><small>@(_subject?.IsSuperAdmin == true ? "超级管理员" : "标准账号")</small></div></div>
+<div class="two-column"><section class="card"><h2>我的访问权限</h2>
+    @if (_subject?.IsSuperAdmin == true) { <p>超级管理员拥有所有功能及数据范围。</p> }
+    else if (_subject is not null) { @foreach (var role in _subject.Roles) { <p><span class="badge">@role.Code</span> @role.Scope</p> } @foreach (var p in _subject.Roles.SelectMany(r => r.Permissions).Distinct()) { <span class="tag">@p</span> } }
+    <hr /><h3>主体属性</h3>
+    @if (_subject is not null) { @foreach (var a in _subject.Attributes) { <p><code>@a.Key</code> = @string.Join(", ", a.Value)</p> } }
+    <p class="muted small">角色和主体属性由管理员统一维护。</p>
+</section><section class="card"><h2>修改我的密码</h2><p class="muted">保存后，你的所有会话将退出。</p>
+    <label>原密码<input type="password" @bind="_old" autocomplete="current-password" maxlength="128" /></label>
+    <label>新密码<input type="password" @bind="_new" autocomplete="new-password" maxlength="128" /></label>
+    <p class="muted small">12～128 位，包含字母和数字。</p>
+    @if (_error is not null) { <p class="error" role="alert">@_error</p> }
+    <button class="primary" @onclick="ChangePassword" disabled="@_busy">更新密码</button>
+</section></div>
+
+@code {
+    private UserAuthSnapshot? _subject; private string _old = "", _new = ""; private string? _error; private bool _busy;
+    protected override async Task OnInitializedAsync() => _subject = await Snapshots.GetAsync(Current.Principal);
+    private async Task ChangePassword()
+    {
+        _busy = true;
+        try { await Users.ChangeOwnPasswordAsync(_old, _new); Navigation.NavigateTo("/login"); }
+        catch (AppException ex) { _error = ex.Message; }
+        finally { _old = _new = ""; _busy = false; }
+    }
+}

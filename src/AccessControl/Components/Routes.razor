@@ -1,0 +1,60 @@
+@implements IAsyncDisposable
+@inject JwtAuthenticationStateProvider Auth
+
+@if (!_ready)
+{
+    <div class="loading">正在恢复安全会话…</div>
+}
+else if (_error is not null)
+{
+    <div class="loading error">@_error <a href="/">重试</a></div>
+}
+else
+{
+    <Router AppAssembly="typeof(Program).Assembly">
+        <Found Context="routeData">
+            <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(MainLayout)">
+                <NotAuthorized Context="state">
+                    @if (state.User.Identity?.IsAuthenticated != true) { <RedirectToLogin /> }
+                    else { <div class="card"><h1>无权访问</h1><p>当前账号没有此页面所需的权限。</p></div> }
+                </NotAuthorized>
+            </AuthorizeRouteView>
+            <FocusOnNavigate RouteData="routeData" Selector="h1" />
+        </Found>
+        <NotFound><LayoutView Layout="typeof(MainLayout)"><h1>页面不存在</h1><a href="/">返回首页</a></LayoutView></NotFound>
+    </Router>
+}
+
+@code {
+    private bool _ready;
+    private string? _error;
+    private readonly CancellationTokenSource _stop = new();
+    private Task? _loop;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await Auth.SynchronizeAsync(); }
+        catch (AppException ex) { _error = ex.Message; }
+        _ready = true; StateHasChanged();
+        _loop = KeepAliveAsync();
+    }
+    private async Task KeepAliveAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_stop.Token))
+                await InvokeAsync(async () => {
+                    try { await Auth.SynchronizeAsync(); }
+                    catch (AppException ex) { _error = ex.Message; StateHasChanged(); }
+                });
+        }
+        catch (OperationCanceledException) { }
+    }
+    public async ValueTask DisposeAsync()
+    {
+        await _stop.CancelAsync();
+        if (_loop is not null) await _loop;
+        _stop.Dispose();
+    }
+}
