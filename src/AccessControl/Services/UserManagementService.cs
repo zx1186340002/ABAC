@@ -8,8 +8,6 @@ namespace AccessControl.Services;
 public sealed record UserRow(Guid Id, string UserName, string DepartmentCode, bool IsEnabled, bool IsSuperAdmin);
 public sealed record UserPage(List<UserRow> Items, int Total);
 public sealed record UserDetail(UserRow User, Guid[] RoleIds, AttributeInput[] Attributes);
-//拥有用户+角色+属性的混合变量  
-
 public sealed record AttributeInput(string Key, string Value);
 
 public sealed class UserManagementService(IDbContextFactory<AuthDbContext> factory, AppAuthorizer authorizer,
@@ -17,27 +15,15 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
     SessionInvalidator invalidator, CurrentUserContext current)
 {
     public async Task<UserPage> ListAsync(string search = "", int page = 1, int pageSize = 10)
-        //三个都是默认参数  
     {
         var subject = await authorizer.RequireAsync("user:view");
         await using var db = await factory.CreateDbContextAsync();
         var query = db.Users.AsNoTracking().Where(UserDataScope.Filter(subject, "user:view"));
-        /*
-         * query是一个查询对象
-        UserDataScope.Filter(subject, "user:view")返回的是一个方法，意思是当前登录用户可以查看用户表中的哪些用户
-         */
-        if (!string.IsNullOrWhiteSpace(search))
-            //IsNullOrWhiteSpace 是空返回True否则为False
-            query = query.Where(u => u.UserName.Contains(search));
-        //在当前query里面寻找对应的search
-        pageSize = Math.Clamp(pageSize, 1, 100);
-        //把每页数量和页码限制在允许的范围内。    
-        page = Math.Clamp(page, 1, 100000);
-        //页码最小是第 1 页，最大是第 100000 页。
+        if (!string.IsNullOrWhiteSpace(search)) query = query.Where(u => u.UserName.Contains(search));
+        pageSize = Math.Clamp(pageSize, 1, 100); page = Math.Clamp(page, 1, 100000);
         var total = await query.CountAsync();
         var rows = await query.OrderBy(u => u.UserName).Skip((page - 1) * pageSize).Take(pageSize)
             .Select(u => new UserRow(u.Id, u.UserName, u.DepartmentCode, u.IsEnabled, u.IsSuperAdmin)).ToListAsync();
-        //ToListAsync()表示已经被执行了
         return new(rows, total);
     }
 
@@ -45,13 +31,8 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
     {
         await authorizer.RequireAsync("user:view");
         await using var db = await factory.CreateDbContextAsync();
-        var user = await db.Users.AsNoTracking()
-            .Include(u => u.UserRoles) //关联用户角色
-            .Include(u => u.Attributes)//关联用户属性
-            .AsSingleQuery()//使用一条 SQL 查询加载这些数据
-            .SingleOrDefaultAsync(u => u.Id == id) //执行查询，查找 ID 等于 id 的用户
+        var user = await db.Users.AsNoTracking().Include(u => u.UserRoles).Include(u => u.Attributes).AsSingleQuery().SingleOrDefaultAsync(u => u.Id == id)
             ?? throw new AppException("用户不存在。");
-        //user表示被编辑用户
         await authorizer.RequireResourceAsync("user:view", user);
         return new(new(user.Id, user.UserName, user.DepartmentCode, user.IsEnabled, user.IsSuperAdmin),
             user.UserRoles.Select(x => x.RoleId).ToArray(), user.Attributes.Select(a => new AttributeInput(a.AttrKey, a.AttrValue)).ToArray());
@@ -61,16 +42,13 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
     {
         name = AuthService.ValidateUserName(name); AuthService.ValidatePassword(password); department = CleanDepartment(department);
         using var lease = await gate.EnterAsync();
-        //当程序离开 lease 所在的作用域时，编译器会保证调用 lease.Dispose()。
         await authorizer.RequireSuperAdminAsync("user:create");
-        //检查用户是否有用户创造权限
         await using var db = await factory.CreateDbContextAsync();
         var normalized = name.ToUpperInvariant();
         if (await db.Users.AnyAsync(u => u.NormalizedUserName == normalized)) throw new AppException("用户名已存在。");
         var user = new SysUser { UserName = name, NormalizedUserName = normalized, DepartmentCode = department };
         user.PasswordHash = hasher.HashPassword(user, password);
-        db.Users.Add(user);
-        await db.SaveChangesAsync();
+        db.Users.Add(user); await db.SaveChangesAsync();
     }
 
     public async Task UpdateAsync(Guid id, string department, bool enabled)
@@ -96,7 +74,6 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
         AuthService.ValidatePassword(password);
         using var lease = await gate.EnterAsync();
         var subject = await authorizer.RequireAsync("user:reset-password");
-        //检查不通过，会抛出异常，打断当前正常执行流程，后面的代码不会继续执行。
         await using var db = await factory.CreateDbContextAsync();
         await using var tx = await db.Database.BeginTransactionAsync();
         var user = await LoadForEdit(db, id, subject, "user:reset-password");
@@ -121,9 +98,7 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
             throw new AppException("原密码错误。");
         user.PasswordHash = hasher.HashPassword(user, newPassword);
         var old = await RotateAsync(db, user);
-        await db.SaveChangesAsync(); 
-        await tx.CommitAsync();
-        await NotifyAsync(user, old);
+        await db.SaveChangesAsync(); await tx.CommitAsync(); await NotifyAsync(user, old);
     }
 
     public async Task SetGrantsAsync(Guid id, Guid[] roleIds, AttributeInput[] attributes)
@@ -171,8 +146,6 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
         await db.RefreshTokens.Where(t => t.UserId == user.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.IsRevoked, true));
         return old;
     }
-    
-    //移除Redis中旧的JWT因为内部存在属性修改了，并且通知当前id状态的Provider要求重新登录了
     private async Task NotifyAsync(SysUser user, string old) { await snapshots.RemoveAsync(user.Id, old); invalidator.Publish(user.Id); }
     private static string CleanDepartment(string department)
     {
