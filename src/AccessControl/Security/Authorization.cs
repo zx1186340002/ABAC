@@ -90,7 +90,8 @@ public sealed class UserResourceHandler(UserAuthSnapshotService snapshots) : Aut
         }
         if (UserDataScope.Filter(subject, requirement.Permission) //用当前操作者的数据范围规则检查目标用户，
                                                                   //符合规则就标记授权要求通过。
-            .Compile()(resource)) context.Succeed(requirement);
+            .Compile()  // 将表达式转换成可以调用的判断方法
+            (resource)) context.Succeed(requirement);
     }
 }
 
