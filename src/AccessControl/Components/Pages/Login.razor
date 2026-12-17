@@ -21,8 +21,7 @@
     {
         if (_busy) return;
         _busy = true; _error = null;
-        try { await Auth.LoginAsync(_model.UserName, _model.Password); 
-            Navigation.NavigateTo("/"); }
+        try { await Auth.LoginAsync(_model.UserName, _model.Password); Navigation.NavigateTo("/"); }
         catch (AppException ex) { _error = ex.Message; }
         catch (JSException) { _error = "无法保存会话，请使用 localhost 或 HTTPS 并允许浏览器存储。"; }
         finally { _busy = false; _model.Password = ""; }

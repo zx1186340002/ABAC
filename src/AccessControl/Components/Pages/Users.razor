@@ -7,56 +7,23 @@
 @inject IJSRuntime JS
 
 <PageTitle>用户管理 · 权限管理中心</PageTitle>
-<div class="page-heading"><div><div class="eyebrow">IDENTITY</div><h1>用户管理</h1><p class="muted">维护账号状态，并为用户分配角色和主体属性。</p></div>@if (_super) {
-    <button class="primary" @onclick="NewUser">＋ 创建用户</button>
-}
-</div>
-@if (_error is not null)
-{
-    <p class="notice error" role="alert">@_error</p>
-}
-@if (_message is not null)
-{
-    <p class="notice success" role="status">@_message</p>
-}
+<div class="page-heading"><div><div class="eyebrow">IDENTITY</div><h1>用户管理</h1><p class="muted">维护账号状态，并为用户分配角色和主体属性。</p></div>@if (_super) { <button class="primary" @onclick="NewUser">＋ 创建用户</button> }</div>
+@if (_error is not null) { <p class="notice error" role="alert">@_error</p> }
+@if (_message is not null) { <p class="notice success" role="status">@_message</p> }
 <section class="card">
-    <div class="toolbar">
-        <input aria-label="搜索用户名" placeholder="搜索用户名…" @bind="_search" />
-        <button @onclick="Search" disabled="@_busy">搜索</button>
-        <span class="muted">共 @_page.Total 位用户</span>
-    </div>
-
-    <div class="table-wrap">
-        <table>
-            <thead><tr><th>用户名</th><th>部门</th><th>状态</th><th>账号类型</th><th>操作</th></tr></thead>
-            <tbody>
-                @foreach (var user in _page.Items)
-                {
-                    <tr>
-                        <td><strong>@user.UserName</strong></td>
-                        <td>@(user.DepartmentCode == "" ? "—" : user.DepartmentCode)</td>
-                        <td>
-                            <span class="badge @(user.IsEnabled ? "enabled" : "disabled")">@(user.IsEnabled ? "启用" : "停用")</span>
-                        </td>
-                        <td>@(user.IsSuperAdmin ? "超级管理员" : "标准用户")</td>
-                        <td>
-                            <button class="quiet" @onclick="() => Edit(user.Id)">查看 / 编辑</button>
-                        </td>
-                    </tr>
-                }
-                @if (_page.Items.Count == 0)
-                {
-                    <tr><td colspan="5" class="empty">当前数据范围内没有匹配的用户。</td></tr>
-                }
-            </tbody>
-        </table>
-    </div>
+    <div class="toolbar"><input aria-label="搜索用户名" placeholder="搜索用户名…" @bind="_search" /><button @onclick="Search" disabled="@_busy">搜索</button><span class="muted">共 @_page.Total 位用户</span></div>
+    <div class="table-wrap"><table><thead><tr><th>用户名</th><th>部门</th><th>状态</th><th>账号类型</th><th>操作</th></tr></thead><tbody>
+        @foreach (var user in _page.Items)
+        {
+            <tr><td><strong>@user.UserName</strong></td><td>@(user.DepartmentCode == "" ? "—" : user.DepartmentCode)</td><td><span class="badge @(user.IsEnabled ? "enabled" : "disabled")">@(user.IsEnabled ? "启用" : "停用")</span></td><td>@(user.IsSuperAdmin ? "超级管理员" : "标准用户")</td><td><button class="quiet" @onclick="() => Edit(user.Id)">查看 / 编辑</button></td></tr>
+        }
+        @if (_page.Items.Count == 0) { <tr><td colspan="5" class="empty">当前数据范围内没有匹配的用户。</td></tr> }
+    </tbody></table></div>
     <div class="pagination"><button @onclick="Previous" disabled="@(_pageNumber <= 1 || _busy)">上一页</button><span>第 @_pageNumber 页</span><button @onclick="Next" disabled="@(_pageNumber * 10 >= _page.Total || _busy)">下一页</button></div>
 </section>
 @if (_editing)
 {
-    <section class="card editor">
-        <div class="page-heading"><h2>@(_id is null ? "创建用户" : $"用户：{_name}")</h2><button class="quiet" @onclick="Close">关闭</button></div>
+    <section class="card editor"><div class="page-heading"><h2>@(_id is null ? "创建用户" : $"用户：{_name}")</h2><button class="quiet" @onclick="Close">关闭</button></div>
         @if (_id is null)
         {
             <div class="form-grid"><label>用户名<input @bind="_name" maxlength="64" /></label><label>初始密码<input type="password" @bind="_password" autocomplete="new-password" maxlength="128" /></label><label>部门编码<input @bind="_department" maxlength="64" /></label></div>
@@ -69,18 +36,15 @@
             <AuthorizeView Policy="PERM:user:reset-password"><hr /><h3>重置密码</h3><div class="toolbar"><input aria-label="新密码" type="password" @bind="_password" placeholder="至少 12 位，包含字母和数字" maxlength="128" autocomplete="new-password" /><button @onclick="ResetPassword" disabled="@_busy">重置并撤销会话</button></div></AuthorizeView>
             @if (_super)
             {
-                <hr /><h3>角色分配</h3><div class="check-grid">@foreach (var role in _roles) {
-                <label class="check"><input type="checkbox" checked="@_roleIds.Contains(role.Id)" @onchange="e => ToggleRole(role.Id, (bool)e.Value!)" />@role.Name <small class="muted">(@role.DataScope)</small></label>
+                <hr /><h3>角色分配</h3><div class="check-grid">@foreach (var role in _roles) { <label class="check"><input type="checkbox" checked="@_roleIds.Contains(role.Id)" @onchange="e => ToggleRole(role.Id, (bool)e.Value!)" />@role.Name <small class="muted">(@role.DataScope)</small></label> }</div>
+                <h3>ABAC 主体属性</h3><p class="muted small">每行一个 Key=Value；相同 Key 可配置多个值。例如 DepartmentCode=IT、SceneCode=SCENE_A。AccessUtcHours=0-24 表示全天（UTC）。</p>
+                <label>属性列表<textarea @bind="_attributes" rows="5" placeholder="DepartmentCode=IT&#10;SceneCode=SCENE_A"></textarea></label>
+                <button class="primary" @onclick="SaveGrants" disabled="@_busy">保存角色与属性</button>
+                <hr /><button class="danger" @onclick="Delete" disabled="@_busy">删除此用户</button>
             }
-        </div>
-        <h3>ABAC 主体属性</h3><p class="muted small">每行一个 Key=Value；相同 Key 可配置多个值。例如 DepartmentCode=IT、SceneCode=SCENE_A。AccessUtcHours=0-24 表示全天（UTC）。</p>
-        <label>属性列表<textarea @bind="_attributes" rows="5" placeholder="DepartmentCode=IT&#10;SceneCode=SCENE_A"></textarea></label>
-        <button class="primary" @onclick="SaveGrants" disabled="@_busy">保存角色与属性</button>
-        <hr /><button class="danger" @onclick="Delete" disabled="@_busy">删除此用户</button>
-    }
-    <p class="muted small">保存敏感变更后，该用户已登录的会话将失效。</p>
-}
-</section>
+            <p class="muted small">保存敏感变更后，该用户已登录的会话将失效。</p>
+        }
+    </section>
 }
 
 @code {
@@ -89,46 +53,28 @@
     private string _name = "", _department = "", _password = "", _attributes = "";
     private string? _error, _message;
     private List<RoleRow> _roles = []; private HashSet<Guid> _roleIds = [];
-
-
-    protected override async Task OnInitializedAsync() => await Run(async () =>
-    {
+    protected override async Task OnInitializedAsync() => await Run(async () => {
         _super = (await Snapshots.GetAsync(Current.Principal))?.IsSuperAdmin == true;
         if (_super) _roles = await Roles.ListAsync();
         await Load();
     });
     private async Task Load() => _page = await Service.ListAsync(_search, _pageNumber);
-    //初始化和加载用户名单，其中用户查看只能查看到当前用户部门所能操控的用户
-
-
     private Task Search() => Run(async () => { _pageNumber = 1; await Load(); });
-    //同理，上面的
-
     private Task Previous() => Run(async () => { _pageNumber--; await Load(); });
     private Task Next() => Run(async () => { _pageNumber++; await Load(); });
     private void NewUser() { _editing = true; _id = null; _name = _department = _password = ""; _error = _message = null; }
     private void Close() { _editing = false; _password = ""; }
-   
-    private Task Edit(Guid id) => Run(async () =>
-    {
-        var detail = await Service.GetAsync(id);
-            // Service.GetAsync 关键步骤
-        _id = id;
-        _name = detail.User.UserName;
+    private Task Edit(Guid id) => Run(async () => {
+        var detail = await Service.GetAsync(id); _id = id; _name = detail.User.UserName;
         _department = detail.User.DepartmentCode; _enabled = detail.User.IsEnabled;
-        _roleIds = detail.RoleIds.ToHashSet();
-        _attributes = string.Join('\n', detail.Attributes.Select(a => $"{a.Key}={a.Value}"));
-            //把属性列表转换成一段文本，每个属性占一行，格式为 属性名=属性值
+        _roleIds = detail.RoleIds.ToHashSet(); _attributes = string.Join('\n', detail.Attributes.Select(a => $"{a.Key}={a.Value}"));
         _password = ""; _editing = true;
     });
-
-
     private Task Create() => Run(async () => { await Service.CreateAsync(_name, _password, _department); Close(); _message = "用户已创建，请继续分配角色。"; await Load(); });
     private Task Save() => Run(async () => { await Service.UpdateAsync(_id!.Value, _department, _enabled); _message = "基本信息已保存，旧会话已撤销。"; await Load(); });
     private Task ResetPassword() => Run(async () => { await Service.ResetPasswordAsync(_id!.Value, _password); _password = ""; _message = "密码已重置。"; });
     private void ToggleRole(Guid id, bool selected) { if (selected) _roleIds.Add(id); else _roleIds.Remove(id); }
-    private Task SaveGrants() => Run(async () =>
-    {
+    private Task SaveGrants() => Run(async () => {
         var values = new List<AttributeInput>();
         foreach (var line in _attributes.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
@@ -137,8 +83,7 @@
         }
         await Service.SetGrantsAsync(_id!.Value, _roleIds.ToArray(), values.ToArray()); _message = "角色与属性已保存，旧会话已撤销。";
     });
-    private Task Delete() => Run(async () =>
-    {
+    private Task Delete() => Run(async () => {
         if (!await JS.InvokeAsync<bool>("confirm", $"确定删除用户 {_name}？此操作不可恢复。")) return;
         await Service.DeleteAsync(_id!.Value); Close(); _message = "用户已删除。"; await Load();
     });

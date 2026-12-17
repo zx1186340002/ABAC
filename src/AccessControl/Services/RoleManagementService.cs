@@ -13,10 +13,8 @@ public sealed class RoleManagementService(IDbContextFactory<AuthDbContext> facto
     public async Task<List<RoleRow>> ListAsync()
     {
         await authorizer.RequireSuperAdminAsync("role:manage");
-        //查找该脚色是否有该权限
         await using var db = await factory.CreateDbContextAsync();
         var roles = await db.Roles.AsNoTracking().Include(r => r.RolePermissions).OrderBy(r => r.Code).ToListAsync();
-        //Include(r => r.RolePermissions)	同时加载角色对应的 SysRolePermission 关联记录
         return roles.Select(r => new RoleRow(r.Id, r.Code, r.Name, r.DataScope, r.IsEnabled, r.RolePermissions.Select(p => p.PermissionId).ToArray())).ToList();
     }
     public async Task<List<PermissionRow>> PermissionsAsync()

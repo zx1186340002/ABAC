@@ -5,32 +5,23 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AccessControl.Security;
 
-//当前应用进程内，不同用户、不同浏览器调用相关业务方法时，共用同一个 gate
+//snapshots 通过 Redis 当前安全戳与按版本保存的权限快照查询实时权限档案。
+//它用来把数据库里零散的“用户 + 角色 + 权限点 + ABAC属性”多表数据，打包成一张高速只读的“实时权限快照（UserAuthSnapshot）”
+//同时确保一旦用户被禁用或改了权限，旧 Token 立刻作废。
 public sealed class MutationGate
-    {
-        private readonly SemaphoreSlim semaphore = new(1, 1);
-    //同一时间只发放一个许可
+{
+    private readonly SemaphoreSlim semaphore = new(1, 1);
     public async Task<IDisposable> EnterAsync()
-        {
-            await semaphore.WaitAsync();
-        //有许可：取得许可，继续执行。
-        //没许可：异步等待，直到可以取得许可。
-            return new Lease(semaphore);
-        }
-        private sealed class Lease(SemaphoreSlim semaphore) : IDisposable
-    //负责归还许可
+    {
+        await semaphore.WaitAsync();
+        return new Lease(semaphore);
+    }
+    private sealed class Lease(SemaphoreSlim semaphore) : IDisposable
     {
         public void Dispose() => semaphore.Release();
-        }
     }
+}
 
-//确保一旦用户被禁用或改了权限，旧 Token 立刻作废，因为
-/*
- 共享的 SessionInvalidator
-    ├── Provider A
-    ├── Provider B
-    └── Provider C
-*/
 public sealed class SessionInvalidator(ILogger<SessionInvalidator> logger)
     //这一个订阅——推送模型 
 {
@@ -41,7 +32,6 @@ public sealed class SessionInvalidator(ILogger<SessionInvalidator> logger)
             //这个里面是事件List
         {
             try { ((Action<Guid>)subscriber)(userId); }
-            //本质上调用的是JwtAuthenticationStateProvider里面的invalidator.Invalidated +=后面的方法
             catch (Exception ex) { logger.LogWarning(ex, "Failed to notify a disconnected circuit"); }
         }
     }
@@ -53,13 +43,11 @@ public sealed record UserAuthSnapshot(Guid Id,
     string Stamp,
     bool IsSuperAdmin,
     string DepartmentCode,
-    RoleSnapshot[] Roles,  //这个是角色快照，不是用户快照
+    RoleSnapshot[] Roles,
     FrozenDictionary<string, FrozenSet<string>> Attributes //高性能只读不可变字典类型
     )
 {
-    public bool HasPermission(string code) => IsSuperAdmin || Roles.Any(r => r.Permissions.Contains(code)
-    //这个表示只要任一一个角色包含了这个权限就可以返回真  
-    );
+    public bool HasPermission(string code) => IsSuperAdmin || Roles.Any(r => r.Permissions.Contains(code));
 }
 
 public sealed class UserAuthSnapshotService(
@@ -67,7 +55,6 @@ public sealed class UserAuthSnapshotService(
     RedisSecurityStampCache redis  // Redis 同时保存当前安全戳和按安全戳分版本的完整权限快照。
     )
 {
-    //UserAuthSnapshot返回的是一个用户快照  
     public async Task<UserAuthSnapshot?> GetAsync(ClaimsPrincipal principal)
     //通常 JWT 签发后，在过期（exp）前服务器无法直接将其作废。
     //这段代码通过引入 SecurityStamp（安全戳）和 Redis 缓存解决了这个问题：

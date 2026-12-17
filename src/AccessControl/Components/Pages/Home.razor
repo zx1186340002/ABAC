@@ -1,6 +1,5 @@
 @page "/"
-@* 要求当前用户已登录 @attribute [Authorize(Policy = "PERM:user:view")]这个就表示了要具体的身份了 *@
-@attribute [Authorize]  
+@attribute [Authorize]
 @inject CurrentUserContext Current
 @inject UserAuthSnapshotService Snapshots
 @inject UserManagementService Users
