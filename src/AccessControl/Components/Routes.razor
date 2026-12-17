@@ -11,16 +11,36 @@ else if (_error is not null)
 }
 else
 {
+    @*第一步获得所有文件中的程序集
+            typeof(Program) → 获取 Program 的类型信息
+            .Assembly       → 获取 Program 所属的程序集
+     *@ 
+    @*第二步 Found进行网址URL和页面匹配
+        找到页面后，取得匹配结果
+        /users             → 匹配 @page "/users"
+        /users/admin → 不匹配这条规则
+        
+            routeData
+            ├── PageType：匹配到的页面组件类型
+            └── RouteValues：网址中的路由参数
+
+            直接被替换<RouteData>所对应得分标签就现在就是<Home>
+        第三步 AuthorizeRouteView 主动读取这个类型上的授权标记  @attribute [Authorize]
+            
+        *@
     <Router AppAssembly="typeof(Program).Assembly">
-        <Found Context="routeData">
+        <Found Context="routeData">   
             <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(MainLayout)">
+              @*下面表示的是 [Authorize]没有通过*@
                 <NotAuthorized Context="state">
                     @if (state.User.Identity?.IsAuthenticated != true) { <RedirectToLogin /> }
+                    //这个state 直接就是 AuthenticationState，所以可以state.User 读取身份。上面表示的就是匿名情况
                     else { <div class="card"><h1>无权访问</h1><p>当前账号没有此页面所需的权限。</p></div> }
                 </NotAuthorized>
             </AuthorizeRouteView>
             <FocusOnNavigate RouteData="routeData" Selector="h1" />
         </Found>
+        @*下面表示的是没有找到对应的页面*@
         <NotFound><LayoutView Layout="typeof(MainLayout)"><h1>页面不存在</h1><a href="/">返回首页</a></LayoutView></NotFound>
     </Router>
 }
@@ -31,26 +51,42 @@ else
     private readonly CancellationTokenSource _stop = new();
     private Task? _loop;
     protected override async Task OnAfterRenderAsync(bool firstRender)
+    //这个里面的firstRender在整个Blazor的过程中第一次渲染时候是True，然后会变成为False
     {
         if (!firstRender) return;
         try { await Auth.SynchronizeAsync(); }
         catch (AppException ex) { _error = ex.Message; }
-        _ready = true; StateHasChanged();
+        _ready = true;
+        StateHasChanged();//这个表示的是主动向 Blazor 渲染器发信号，要求重新渲染
         _loop = KeepAliveAsync();
     }
+
+
+
+
     private async Task KeepAliveAsync()
+    //在组件存在期间，约每分钟同步一次登录会话，
+    // 检查身份是否仍有效，并在需要时刷新令牌；
+    // 同步失败时显示错误，组件销毁时停止循环。
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+        //创建一个周期为 1 分钟的定时器对象
         try
         {
             while (await timer.WaitForNextTickAsync(_stop.Token))
                 await InvokeAsync(async () => {
                     try { await Auth.SynchronizeAsync(); }
-                    catch (AppException ex) { _error = ex.Message; StateHasChanged(); }
+                    catch (AppException ex) { _error = ex.Message;
+                        StateHasChanged(); }
                 });
         }
         catch (OperationCanceledException) { }
     }
+
+
+
+
+
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync();

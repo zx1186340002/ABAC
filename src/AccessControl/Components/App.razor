@@ -4,13 +4,17 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <base href="/" />
+    @*路由基准标签*@
     <link rel="stylesheet" href="app.css" />
     <HeadOutlet @rendermode="new InteractiveServerRenderMode(prerender: false)" />
 </head>
 <body>
     <Routes @rendermode="new InteractiveServerRenderMode(prerender: false)" />
+    @* @rendermode="new InteractiveServerRenderMode(prerender: false)执行预渲染组件的，只会第一次加载一个静态HTML其他并没有什么影响*@
+     @*跳转到Routes组件中*@
     <script src="auth-session.js"></script>
     <script src="_framework/blazor.web.js"></script>
     <div id="blazor-error-ui">连接或操作发生异常，请<a href="">重新加载</a>。</div>
+    @*全局异常兜底*@
 </body>
 </html>
