@@ -1,0 +1,26 @@
+@inject UserManagementService Service
+@inject IJSRuntime JS
+
+<hr /><FormNotice Error="@_error" />
+<button type="button" class="danger" @onclick="Delete" disabled="@_busy">删除此用户</button>
+
+@code {
+    [Parameter, EditorRequired] public UserRow User { get; set; } = null!;
+    [Parameter] public EventCallback Deleted { get; set; }
+    private bool _busy;
+    private string? _error;
+    private async Task Delete()
+    {
+        if (_busy) return;
+        _busy = true; _error = null;
+        try
+        {
+            if (!await JS.InvokeAsync<bool>("confirm", $"确定删除用户 {User.UserName}？此操作不可恢复。")) return;
+            await Service.DeleteAsync(User.Id);
+            await Deleted.InvokeAsync();
+        }
+        catch (AppException ex) { _error = ex.Message; }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException) { _error = "删除失败，请刷新后重试。"; }
+        finally { _busy = false; }
+    }
+}

@@ -9,9 +9,17 @@
         <nav>
             <NavLink href="/" Match="NavLinkMatch.All">概览</NavLink>
             <AuthorizeView Policy="PERM:user:view"><NavLink href="/users">用户管理</NavLink></AuthorizeView>
+<<<<<<< HEAD
             <AuthorizeView><Authorized Context="adminState">
                 @if (IsSuperAdmin) { <NavLink href="/roles">角色与权限</NavLink> }
             </Authorized></AuthorizeView>
+=======
+            <AuthorizeView Policy="ADMIN:role:manage">
+                <Authorized><NavLink href="/roles">角色与权限</NavLink></Authorized>
+                <NotAuthorized><AuthorizeView Policy="PERM:attribute:manage" Context="attributeState"><NavLink href="/roles/attributes">角色与权限</NavLink></AuthorizeView></NotAuthorized>
+            </AuthorizeView>
+
+>>>>>>> Harry
         </nav>
         <div class="sidebar-footer"><span class="status-dot"></span> SQLite · 本地数据库<br />JWT + SecurityStamp</div>
     </aside>
@@ -22,9 +30,5 @@
 </div>
 
 @code {
-    [Inject] private CurrentUserContext Current { get; set; } = null!;
-    [Inject] private UserAuthSnapshotService Snapshots { get; set; } = null!;
-    private bool IsSuperAdmin;
-    protected override async Task OnParametersSetAsync() => IsSuperAdmin = (await Snapshots.GetAsync(Current.Principal))?.IsSuperAdmin == true;
     private async Task Logout() { await Auth.LogoutAsync(); Navigation.NavigateTo("/login"); }
 }

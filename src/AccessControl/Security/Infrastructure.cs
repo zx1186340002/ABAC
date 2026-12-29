@@ -37,14 +37,29 @@ public sealed class SessionInvalidator(ILogger<SessionInvalidator> logger)
     }
 }
 
-public sealed record RoleSnapshot(string Code, DataScope Scope, FrozenSet<string> Permissions);
+public sealed record RoleSnapshot(string Code, DataScope Scope, FrozenSet<string> Permissions, 
+    string ScopeAttributeCode = "");
+
+
 public sealed record UserAuthSnapshot(Guid Id,
     string UserName,
     string Stamp,
     bool IsSuperAdmin,
     string DepartmentCode,
+<<<<<<< HEAD
     RoleSnapshot[] Roles,
     FrozenDictionary<string, FrozenSet<string>> Attributes //高性能只读不可变字典类型
+=======
+    RoleSnapshot[] Roles,  //这个是角色快照，不是用户快照
+    FrozenDictionary<string, FrozenSet<string>> Attributes //一个属性键，对应一组不重复的字符串值
+    /*
+     * 利用查询数据库的时候使用Group分组把里面的取出来并且赋值。  
+     Attributes
+    ├─ "AccessUtcHours" → ["08:00-12:00", "13:00-17:00"]
+    ├─ "某个部门属性键" → ["研发部", "生产部"]
+    └─ "某个区域属性键" → ["华东"]
+     */
+>>>>>>> Harry
     )
 {
     public bool HasPermission(string code) => IsSuperAdmin || Roles.Any(r => r.Permissions.Contains(code));
@@ -83,9 +98,9 @@ public sealed class UserAuthSnapshotService(
                 .Include(u => u.UserRoles).ThenInclude(ur => ur.Role).ThenInclude(r => r.RolePermissions)
                 .ThenInclude(rp => rp.Permission).AsSingleQuery().SingleOrDefaultAsync(u => u.Id == id);
             if (user is null || !user.IsEnabled || user.SecurityStamp != stamp) return null;
-            var result = new UserAuthSnapshot(user.Id, user.UserName, stamp, user.IsSuperAdmin, user.DepartmentCode,
+            var result = new UserAuthSnapshot(user.Id, user.UserName, stamp, user.IsSuperAdmin, "",
                 user.UserRoles.Where(x => x.Role.IsEnabled).Select(x => new RoleSnapshot(x.Role.Code, x.Role.DataScope,
-                    x.Role.RolePermissions.Select(p => p.Permission.Code).ToFrozenSet(StringComparer.Ordinal))).ToArray(),
+                    x.Role.RolePermissions.Select(p => p.Permission.Code).ToFrozenSet(StringComparer.Ordinal), x.Role.ScopeAttributeCode)).ToArray(),
                 user.Attributes.GroupBy(a => a.AttrKey).ToFrozenDictionary(g => g.Key,
                     g => g.Select(a => a.AttrValue).ToFrozenSet(StringComparer.Ordinal), StringComparer.Ordinal));
             return result;
@@ -98,10 +113,13 @@ public sealed class UserAuthSnapshotService(
     }
 }
 
-public sealed class CurrentUserContext
+public sealed class CurrentUserContext //里面存放安全戳和JWT一些信息不直接存放用户信息  
 {
     public ClaimsPrincipal Principal { get; private set; } = new(new ClaimsIdentity());
     internal void Set(ClaimsPrincipal principal) => Principal = principal;
 }
 
-public sealed class AppException(string message) : Exception(message);
+public sealed class AppException(string message, string? field = null) : Exception(message)
+{
+    public string? Field { get; } = field;
+}

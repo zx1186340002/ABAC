@@ -17,6 +17,46 @@ namespace AccessControl.Data.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.13");
 
+            modelBuilder.Entity("AccessControl.Data.SysAttributeDefinition", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("OptionsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TargetKey")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.ToTable("SysAttributeDefinition", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("00000000-0000-0000-0000-000000000100"),
+                            Code = "AccessUtcHours",
+                            Name = "访问时间",
+                            OptionsJson = "[]",
+                            TargetKey = ""
+                        });
+                });
+
             modelBuilder.Entity("AccessControl.Data.SysPermission", b =>
                 {
                     b.Property<Guid>("Id")
@@ -110,6 +150,10 @@ namespace AccessControl.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ScopeAttributeCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Code")
@@ -139,6 +183,15 @@ namespace AccessControl.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedByUserName")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("DepartmentCode")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -166,6 +219,15 @@ namespace AccessControl.Data.Migrations
                     b.Property<string>("SecurityStamp")
                         .IsConcurrencyToken()
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("UpdatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedByUserName")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("UserName")
@@ -202,6 +264,8 @@ namespace AccessControl.Data.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("AttrKey");
 
                     b.HasIndex("UserId", "AttrKey", "AttrValue")
                         .IsUnique();
@@ -264,6 +328,13 @@ namespace AccessControl.Data.Migrations
 
             modelBuilder.Entity("AccessControl.Data.SysUserAttribute", b =>
                 {
+                    b.HasOne("AccessControl.Data.SysAttributeDefinition", null)
+                        .WithMany()
+                        .HasForeignKey("AttrKey")
+                        .HasPrincipalKey("Code")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("AccessControl.Data.SysUser", "User")
                         .WithMany("Attributes")
                         .HasForeignKey("UserId")

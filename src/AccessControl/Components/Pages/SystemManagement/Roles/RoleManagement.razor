@@ -1,0 +1,94 @@
+@inject RoleManagementService Service
+@inject IJSRuntime JS
+@inject AttributeManagementService Attributes
+
+<div class="page-heading"><div><h2>角色管理</h2><p class="muted">定义功能权限与对应的数据范围。多角色按权限分别合并范围。</p></div><button type="button" class="primary" @onclick="NewRole" disabled="@_busy">＋ 新建角色</button></div>
+@if (_error is not null)
+{
+    <p class="notice error" role="alert">@_error</p>
+}
+@if (_message is not null)
+{
+    <p class="notice success" role="status">@_message</p>
+}
+<div class="two-column">
+    <section class="card">
+        <h2>角色列表</h2>
+        @foreach (var role in _roles)
+        {
+            <button type="button" class="role-item" @onclick="() => Edit(role)" disabled="@_busy"><strong>@role.Name</strong><span class="muted">@ScopeName(role.DataScope) · @(role.IsEnabled ? "启用" : "停用")</span></button>
+        }
+        @if (_roles.Count == 0)
+        {
+            <p class="muted">尚无角色。</p>
+        }
+    </section><section class="card">
+    <h2>@(_id is null ? "新建角色" : "编辑角色")</h2>
+    <label>角色名称<input @bind="_name" @bind:event="oninput" @bind:after='() => _fields.Clear("Name")' maxlength="64" disabled="@_busy" aria-invalid='@_fields.Invalid("Name")' /><FieldError Message='@_fields["Name"]' /></label>
+    <p class="field-help">名称必填且不能重复，忽略前后空格和英文大小写。系统自动维护内部编码，改名不会改变用户与角色的关联。</p>
+    <label>数据范围<select @bind="_scope">@if (_scope is DataScope.Department or DataScope.Self) {
+        <option value="@_scope" disabled>旧范围，请重新选择</option>
+    }
+    <option value="@DataScope.All">全部</option><option value="@DataScope.SubjectAttributes">按主体属性</option></select></label>
+    @if (_scope == DataScope.SubjectAttributes)
+    {
+        <label>
+            使用哪个属性
+            <select @bind="_scopeAttribute" aria-invalid='@_fields.Invalid("ScopeAttributeCode")'>
+                <option value="">请选择属性</option>
+                @foreach (var definition in _attributes)
+                {
+                    <option value="@definition.Code">@definition.Name</option>
+                }
+            </select><FieldError Message='@_fields["ScopeAttributeCode"]' />
+        </label>
+        <p class="field-help">按所选属性的通过条件判断目标数据。未分配有效值时不允许任何目标；“具备任一值”条件通过时允许全部目标。</p>
+    }
+    <label class="check"><input type="checkbox" @bind="_enabled" />启用角色</label>
+    <hr /><h3>功能权限</h3><div class="permission-tree">
+    @foreach (var parent in _permissions.Where(p => p.ParentId is null))
+    {
+        <label class="check"><input type="checkbox" checked="@_selected.Contains(parent.Id)" @onchange="e => Toggle(parent.Id, (bool)e.Value!)" /><strong>@parent.Name</strong><code>@parent.Code</code></label>
+        @foreach (var child in _permissions.Where(p => p.ParentId == parent.Id))
+        {
+            <label class="check child"><input type="checkbox" checked="@_selected.Contains(child.Id)" @onchange="e => Toggle(child.Id, (bool)e.Value!)" />@child.Name<code>@child.Code</code></label>
+        }
+    }
+</div>
+<p class="muted small">“按主体属性”使用上方选择的属性匹配目标数据；多个角色仅对同一功能权限合并允许范围。标记“超管”的能力仍受服务端超管限制。</p>
+<div class="toolbar"><button type="button" class="primary" @onclick="Save" disabled="@_busy">保存角色</button>@if (_id is not null) {
+    <button type="button" class="danger" @onclick="Delete" disabled="@_busy">删除角色</button>
+}
+</div>
+<p class="muted small">保存或删除将撤销此角色下所有用户的旧会话。</p>
+</section>
+</div>
+
+@code {
+    private List<RoleRow> _roles = []; private List<PermissionRow> _permissions = []; private HashSet<Guid> _selected = [];
+    private List<AttributeDefinitionRow> _attributes = [];
+    private string _scopeAttribute = "";
+    private Guid? _id; private string _name = ""; private DataScope _scope = DataScope.SubjectAttributes;
+    private readonly FieldErrors _fields = new();
+    private bool _enabled = true, _busy; private string? _error, _message;
+    protected override async Task OnInitializedAsync() => await Run(async () => { await Load(); _permissions = await Service.PermissionsAsync(); _attributes = await Attributes.DefinitionsAsync(); });
+    private async Task Load() => _roles = await Service.ListAsync();
+    private void NewRole() { _id = null; _name = _scopeAttribute = ""; _fields.Clear(); _scope = DataScope.SubjectAttributes; _enabled = true; _selected = []; }
+    private void Edit(RoleRow role) { _id = role.Id; _name = role.Name; _scopeAttribute = role.ScopeAttributeCode; _fields.Clear(); _scope = role.DataScope; _enabled = role.IsEnabled; _selected = role.PermissionIds.ToHashSet(); }
+    private void Toggle(Guid id, bool selected) { if (selected) _selected.Add(id); else _selected.Remove(id); }
+    private Task Save() => Run(async () => { await Service.SaveAsync(_id, _name, _scope, _enabled, _selected.ToArray(), _scopeAttribute); NewRole(); await Load(); _message = "角色已保存，关联用户的旧会话已撤销。"; });
+    private Task Delete() => Run(async () =>
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", $"确定删除角色 {_name}？")) return;
+        await Service.DeleteAsync(_id!.Value); NewRole(); await Load(); _message = "角色已删除。";
+    });
+    private async Task Run(Func<Task> action)
+    {
+        if (_busy) return; _busy = true; _error = _message = null; _fields.Clear();
+        try { await action(); }
+        catch (AppException ex) { if (!_fields.Capture(ex)) _error = ex.Message; }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException) { _error = "保存失败，请刷新后重试。"; }
+        finally { _busy = false; }
+    }
+    private static string ScopeName(DataScope scope) => scope switch { DataScope.All => "全部", DataScope.SubjectAttributes => "按主体属性", DataScope.Self => "旧范围：仅本人（待重新配置）", _ => "旧部门范围已停用，请配置属性" };
+}

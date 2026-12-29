@@ -1,0 +1,88 @@
+@inject AttributeManagementService Service
+@inject IJSRuntime JS
+
+<p class="muted">这里维护属性名称、可选值和规则；具体用户的值在“用户列表 → 编辑用户”中逐项选择。普通用户默认未分配，超级管理员全部允许。</p>
+<div class="rule-layout">
+<section class="card" @ref="_formElement">
+    <div class="page-heading"><h2>属性定义与规则</h2><button type="button" disabled="@_busy" @onclick="New">新增</button></div>
+    @foreach (var item in _definitions)
+    {
+        <button type="button" class="role-item" @key="item.Id" disabled="@_busy" @onclick="() => Edit(item)"><strong>@item.Name</strong><span>@string.Join("、", item.Options ?? [])</span></button>
+    }
+    <hr />
+    <fieldset class="attribute-fields" disabled="@_busy">
+        <label>属性名称<input @bind="_name" maxlength="64" placeholder="例如 可访问区域" aria-invalid='@_fields.Invalid("Name")' /><FieldError Message='@_fields["Name"]' /></label>
+        <p class="field-help">名称必填且不能重复，改名后已有用户分配和规则关联会保留。访问时间为必需属性，不能删除。</p>
+        <h3>可选值</h3>
+        <AttributeValueList Values="_options" Required="true" Label="可选值" @ref="_valuesEditor" />
+        <FieldError Message='@_fields["Options"]' />
+        <label>通过条件<select @bind="_targetKey" aria-invalid='@_fields.Invalid("TargetKey")'>
+            <option value="">操作者具备任一已定义值即可通过</option>
+            <option value="@AttributeManagementService.SelfTarget">与目标用户的本属性匹配</option>
+            @foreach (var definition in _definitions.Where(d => d.Code != _code)) { <option value="@definition.Code">与目标用户的“@definition.Name”匹配</option> }
+        </select><FieldError Message='@_fields["TargetKey"]' /></label>
+        <p class="field-help">“具备任一值”表示有值时该角色允许全部目标、无值时不允许任何目标；属性匹配则要求双方对应属性至少有一个相同值。</p>
+        <FormNotice Error="@_error" Message="@_message" />
+        <div class="toolbar"><button type="button" class="primary" disabled="@_busy" @onclick="SaveDefinition">保存属性与规则</button>
+            @if (_id is not null) { <button type="button" class="danger" disabled="@_busy" @onclick="Delete">删除属性</button> }
+        </div>
+    </fieldset>
+</section>
+<section class="card"><h2>如何配置</h2>
+    <p><strong>第一步：</strong>定义可选值，例如“华东、华南、华北”，最多 8 项。</p>
+    <p><strong>第二步：</strong>选择通过条件，例如与目标用户的区域属性匹配。</p>
+    <p><strong>第三步：</strong>在用户编辑页，为操作者和目标用户分配对应值。</p>
+    <p><strong>第四步：</strong>角色的数据范围选择“按主体属性”，再选择本属性。</p>
+    <div class="rule-preview"><strong>例子</strong><p>操作者拥有华东、华南，目标用户具有华东，则匹配通过；目标只有华北，则不通过。</p></div>
+    <p class="muted small">属性只在角色选择它作为数据范围时生效。多个角色针对同一操作合并允许范围；若某角色允许全部数据，其他角色的属性范围不会缩小它。访问时间始终必查。</p>
+    <p class="muted small">删除选项时会提示受影响用户数量；确认后同步移除对应分配。被角色或其他规则引用的属性不能直接删除。</p>
+</section>
+</div>
+
+@code {
+    private List<AttributeDefinitionRow> _definitions = [];
+    private Guid? _id;
+    private string _code = "", _name = "", _targetKey = "";
+    private string[] _options = [];
+    private AttributeValueList? _valuesEditor;
+    private bool _busy, _focusInvalid;
+    private string? _error, _message;
+    private ElementReference _formElement;
+    private readonly FieldErrors _fields = new();
+    protected override async Task OnInitializedAsync() => await Run(async () => _definitions = await Service.DefinitionsAsync());
+    private void New() { _id = null; _code = _name = _targetKey = ""; _options = new string[0]; _fields.Clear(); }
+    private void Edit(AttributeDefinitionRow item)
+    {
+        _id = item.Id; _code = item.Code; _name = item.Name;
+        _targetKey = item.TargetKey == item.Code ? AttributeManagementService.SelfTarget : item.TargetKey;
+        _options = (item.Options ?? []).ToArray(); _fields.Clear(); _error = _message = null;
+    }
+    private Task SaveDefinition() => Run(async () =>
+    {
+        _fields.Check("Name", () => AttributeManagementService.ValidateDefinitionField("Name", _name));
+        if (!_valuesEditor!.Validate() || _fields.Any) { _focusInvalid = true; return; }
+        var options = _valuesEditor.Read();
+        var count = _id is null ? 0 : await Service.RemovedValueUsersAsync(_id.Value, options);
+        if (count > 0 && !await JS.InvokeAsync<bool>("confirm", $"删除的选项被 {count} 位用户使用，保存将移除他们的对应值。是否继续？")) return;
+        await Service.SaveDefinitionAsync(_id, _name, options, _targetKey, count > 0);
+        _definitions = await Service.DefinitionsAsync(); New(); _message = "属性与规则已保存。";
+    });
+    private Task Delete() => Run(async () =>
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", $"删除属性“{_name}”及所有用户的对应值？")) return;
+        await Service.DeleteDefinitionAsync(_id!.Value); _definitions = await Service.DefinitionsAsync(); New(); _message = "属性已删除。";
+    });
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusInvalid) return; _focusInvalid = false;
+        try { await JS.InvokeVoidAsync("authSession.focusInvalid", _formElement); } catch (JSDisconnectedException) { }
+    }
+    private async Task Run(Func<Task> action)
+    {
+        if (_busy) return; _busy = true; _error = _message = null; _fields.Clear();
+        try { await action(); }
+        catch (AppException ex) { if (ex.Field != "Code" && _fields.Capture(ex)) _focusInvalid = true; else _error = ex.Message; }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException) { _error = "保存失败，请重新加载后重试。"; }
+        finally { _busy = false; }
+    }
+}

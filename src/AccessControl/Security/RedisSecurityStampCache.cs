@@ -48,7 +48,23 @@ public sealed class RedisSecurityStampCache(IConnectionMultiplexer redis, ILogge
                 try
                 {
                     var value = await redis.GetDatabase().StringGetAsync(SnapshotKey(key));
-                    if (value.HasValue) return JsonSerializer.Deserialize<StoredSnapshot>(value.ToString())?.ToSnapshot();
+                    if (value.HasValue)
+                    {
+                        try
+                        {
+                            var stored = JsonSerializer.Deserialize<StoredSnapshot>(value.ToString());
+                            if (stored is null || stored.Roles is null || stored.Attributes is null
+                                || stored.Roles.Any(r => r is null || r.Permissions is null)
+                                || stored.Attributes.Any(a => a.Value is null))
+                                throw new JsonException("权限快照缺少必要集合。");
+                            return stored.ToSnapshot();
+                        }
+                        catch (JsonException ex)
+                        {
+                            logger.LogWarning(ex, "Redis 权限快照损坏，清除后重新从数据库加载。");
+                            await redis.GetDatabase().KeyDeleteAsync(SnapshotKey(key));
+                        }
+                    }
                     var snapshot = await readDatabase();
                     if (snapshot is not null)
                         await redis.GetDatabase().StringSetAsync(SnapshotKey(key), JsonSerializer.Serialize(snapshot), TimeSpan.FromMinutes(5));
@@ -89,12 +105,12 @@ public sealed class RedisSecurityStampCache(IConnectionMultiplexer redis, ILogge
     }
 
     // JSON 使用普通数组/字典还原，业务层仍使用原来的 Frozen 只读集合。
-    private sealed record StoredRole(string Code, DataScope Scope, string[] Permissions);
+    private sealed record StoredRole(string Code, DataScope Scope, string[] Permissions, string ScopeAttributeCode = "");
     private sealed record StoredSnapshot(Guid Id, string UserName, string Stamp, bool IsSuperAdmin,
         string DepartmentCode, StoredRole[] Roles, Dictionary<string, string[]> Attributes)
     {
         public UserAuthSnapshot ToSnapshot() => new(Id, UserName, Stamp, IsSuperAdmin, DepartmentCode,
-            Roles.Select(r => new RoleSnapshot(r.Code, r.Scope, r.Permissions.ToFrozenSet(StringComparer.Ordinal))).ToArray(),
+            Roles.Select(r => new RoleSnapshot(r.Code, r.Scope, r.Permissions.ToFrozenSet(StringComparer.Ordinal), r.ScopeAttributeCode)).ToArray(),
             Attributes.ToFrozenDictionary(a => a.Key, a => a.Value.ToFrozenSet(StringComparer.Ordinal), StringComparer.Ordinal));
     }
 }

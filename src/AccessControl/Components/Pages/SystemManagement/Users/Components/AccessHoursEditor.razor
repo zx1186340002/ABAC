@@ -1,0 +1,74 @@
+<fieldset class="attribute-fields" disabled="@ReadOnly">
+    <legend>允许访问时段（北京时间，必填）</legend>
+    <p class="muted small">同一天内，结束时间必须晚于开始时间。00:00—24:00 表示全天；多组时段满足任意一组即可，最多 @AttributeManagementService.MaxTimeRanges 组。</p>
+    @foreach (var row in _ranges)
+    {
+        <div class="time-range" @key="row">
+            <label>开始时间
+                <input @bind="row.Start" @bind:event="oninput" @bind:after="() => Changed(row)" @onblur="() => BlurStart(row)" placeholder="08:00" maxlength="5" aria-invalid="@row.Errors.Invalid("Start")" />
+                <FieldError Message="@(row.Errors["Start"])" />
+            </label>
+            <label>结束时间
+                <input @bind="row.End" @bind:event="oninput" @bind:after="() => Changed(row)" @onblur="() => ValidateEnd(row)" placeholder="17:00（全天填 24:00）" maxlength="5" aria-invalid="@row.Errors.Invalid("End")" />
+                <FieldError Message="@(row.Errors["End"])" />
+            </label>
+            @if (!ReadOnly) { <button type="button" disabled="@(_ranges.Count == 1)" @onclick="() => Remove(row)">删除</button> }
+        </div>
+    }
+    <FieldError Message="@_error" />
+    @if (!ReadOnly) { <button type="button" disabled="@(!CanAdd)" @onclick="Add">＋ 访问时段</button> }
+</fieldset>
+
+@code {
+    [Parameter] public string[] Values { get; set; } = [];
+    [Parameter] public bool ReadOnly { get; set; }
+    private string[]? _loaded;
+    private readonly List<TimeRange> _ranges = [];
+    private string? _error;
+    private bool CanAdd => _ranges.Count < AttributeManagementService.MaxTimeRanges
+        && _ranges.All(r => AccessHours.IsValid(r.Value))
+        && _ranges.Select(r => r.Value).Distinct(StringComparer.Ordinal).Count() == _ranges.Count;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_loaded, Values)) return;
+        _loaded = Values; _ranges.Clear(); _error = null;
+        foreach (var value in Values)
+        {
+            var parts = AccessHours.Normalize(value).Split('-', 2);
+            _ranges.Add(new() { Start = parts[0], End = parts.Length == 2 ? parts[1] : "" });
+        }
+        if (_ranges.Count == 0) _ranges.Add(new());
+    }
+    private void Add() { if (CanAdd) _ranges.Add(new()); }
+    private void Remove(TimeRange row) { if (_ranges.Count > 1) { _ranges.Remove(row); if (_ranges.Count <= AttributeManagementService.MaxTimeRanges) _error = null; RecheckErrors(); } }
+    private void BlurStart(TimeRange row) { ValidateStart(row); if (row.End.Length > 0) ValidateEnd(row); }
+    private static void ValidateStart(TimeRange row, bool onlyIfInvalid = false) => row.Errors.Check("Start", () => {
+        if (!AccessHours.Minute(row.Start.Trim(), out var start) || start >= 1440)
+            throw new AppException("请填写 00:00～23:59 的开始时间。");
+    }, onlyIfInvalid);
+    private void ValidateEnd(TimeRange row, bool onlyIfInvalid = false) => row.Errors.Check("End", () => {
+        if (!AccessHours.Minute(row.End.Trim(), out var end)) throw new AppException("请填写有效结束时间，最晚为 24:00。");
+        if (AccessHours.Minute(row.Start.Trim(), out var start) && end <= start)
+            throw new AppException("结束时间必须晚于开始时间。");
+        if (AccessHours.IsValid(row.Value) && _ranges.Any(r => r != row && r.Value == row.Value))
+            throw new AppException("该时间段已存在，请修改或删除重复行。");
+    }, onlyIfInvalid);
+    private void Changed(TimeRange row) { ValidateStart(row, true); RecheckErrors(); }
+    private void RecheckErrors() { foreach (var row in _ranges) ValidateEnd(row, true); }
+    public bool Validate()
+    {
+        _error = _ranges.Count > AttributeManagementService.MaxTimeRanges ? $"最多允许 {AttributeManagementService.MaxTimeRanges} 组时间段。" : null;
+        foreach (var row in _ranges) { ValidateStart(row); ValidateEnd(row); }
+        StateHasChanged();
+        return _error is null && _ranges.All(r => !r.Errors.Any);
+    }
+    public string[] Read() => _ranges.Select(r => r.Value).ToArray();
+    private sealed class TimeRange
+    {
+        public string Start { get; set; } = "";
+        public string End { get; set; } = "";
+        public FieldErrors Errors { get; } = new();
+        public string Value => AccessHours.Normalize($"{Start.Trim()}-{End.Trim()}");
+    }
+}

@@ -1,0 +1,4 @@
+.toolbar { margin-bottom: 20px; }
+.toolbar ::deep a { padding: 9px 16px; border-radius: 8px; text-decoration: none; color: inherit; }
+.toolbar ::deep a.active { background: #1f2937; color: #fff; }
+

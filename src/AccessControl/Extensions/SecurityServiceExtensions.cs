@@ -81,7 +81,8 @@ public static class SecurityServiceExtensions
                     {
                         var snapshots = context.HttpContext.RequestServices.GetRequiredService<UserAuthSnapshotService>();
                         //获取了调用这个请求的时候当前用户的所有信息，并且和redis里面的安全戳进行了对比
-                        if (context.Principal is null || await snapshots.GetAsync(context.Principal) is null)
+                        var subject = context.Principal is null ? null : await snapshots.GetAsync(context.Principal);
+                        if (subject is null || !AccessHours.Allows(subject))
                         //
                         {
                             context.Fail("Session revoked");
@@ -90,7 +91,7 @@ public static class SecurityServiceExtensions
 
                         context.HttpContext.RequestServices
                             .GetRequiredService<CurrentUserContext>()
-                            .Set(context.Principal);
+                            .Set(context.Principal!);
                     }
                 };
             });
@@ -98,11 +99,13 @@ public static class SecurityServiceExtensions
         // 注册必须在容器 Build 前完成，不能放在运行时执行的 AddJwtBearer(options => ...) 内。
         services.AddAuthorizationBuilder()
             .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
-        //注册授权模块  
+        //注册授权构建起 
         services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
-        //注册单列角色授权策略定义在范围
+        //注册单列授权策略定义在范围
         services.AddScoped<IAuthorizationHandler, PermissionHandler>();
         services.AddScoped<IAuthorizationHandler, UserResourceHandler>();
+        services.AddScoped<IAuthorizationHandler, SessionHandler>();
+        services.AddScoped<IAuthorizationHandler, UserActionHandler>();
 
         return services;
     }

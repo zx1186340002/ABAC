@@ -1,0 +1,49 @@
+/* 只作用于登录封面，后台管理页继续使用原有样式。 */
+.login-cover {
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: flex;
+    align-items: center;
+    padding: 64px 6vw 64px clamp(48px, 14.7vw, 300px);
+    background: linear-gradient(90deg, rgb(239 244 252 / 94%) 0%, rgb(239 244 252 / 78%) 38%, rgb(239 244 252 / 12%) 75%), url('images/agv-motion-white-hd.gif') center / cover no-repeat #eef3fa;
+    font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: #252525;
+}
+
+.login-stack { width: 440px; max-width: 100%; }
+.login-brand { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-bottom: 32px; transform: translateY(25px); }
+.login-logos { display: flex; align-items: center; justify-content: center; gap: 20px; }
+.login-logos img { display: block; width: 100px; height: auto; }
+.login-brand > span { font-family: "KaiTi", "楷体", "STKaiti", serif; font-size: 45px; font-weight: 700; white-space: nowrap; }
+.login-panel { padding: 20px 36px 25px; background: #fff; clip-path: polygon(38px 0, 100% 0, 100% calc(100% - 38px), calc(100% - 38px) 100%, 0 100%, 0 38px); }
+.login-panel h1 { margin: 0 0 30px; text-align: center; font-size: 28px; font-weight: 700; line-height: 1.4; letter-spacing: 0; }
+.login-panel ::deep .login-form { display: flex; flex-direction: column; gap: 26px; }
+.login-field { position: relative; display: flex; align-items: center; min-width: 0; }
+.login-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.field-icon { position: absolute; left: 17px; width: 21px; height: 21px; fill: #171717; pointer-events: none; }
+.login-field ::deep .login-input { width: 100%; min-width: 0; height: 64px; padding: 0 18px 0 46px; border: 1px solid #e2e2e2; border-radius: 0; background: #fff; color: #252525; font: inherit; font-size: 19px; }
+.login-field ::deep .login-input::placeholder { color: #909090; }
+.login-field ::deep .login-input:focus { outline: none; border-color: #1375d5; box-shadow: 0 0 0 3px rgb(19 117 213 / 12%); }
+.password-field ::deep .login-input { padding-right: 54px; }
+.password-toggle { position: absolute; right: 6px; display: grid; place-items: center; width: 44px; height: 44px; padding: 10px; border: 0; background: transparent; color: #777; }
+.password-toggle svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.password-toggle:hover { color: #1375d5; background: transparent; }
+.password-toggle:focus-visible { outline: 2px solid #1375d5; outline-offset: -3px; }
+.login-submit { height: 64px; margin-top: 5px; padding: 0 20px; border: 0; border-radius: 0; background: #111; color: #fff; font: inherit; font-size: 19px; clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px); }
+.login-submit:hover { background: #303030; }
+.login-submit:disabled { cursor: wait; opacity: .65; }
+.login-submit:focus-visible { outline: 3px solid #72b8ff; outline-offset: -6px; }
+.login-error { margin: 0; color: #b42318; font-size: 14px; }
+.login-help { margin: 14px 36px 0; font-size: 12px; color: #657388; }
+.login-help summary { cursor: pointer; }
+.login-help p { margin: 8px 0 0; overflow-wrap: anywhere; }
+
+@media (max-width: 767px) {
+    .login-cover { justify-content: center; padding: 40px 20px; background-position: 62% center; }
+    .login-brand { gap: 8px; margin-bottom: 28px; transform: none; }
+    .login-brand > span { font-size: clamp(25px, 6.5vw, 42px); }
+    .login-panel { padding: 30px 24px; }
+    .login-panel h1 { font-size: 26px; }
+    .login-field ::deep .login-input { font-size: 16px; }
+    .login-help { margin-inline: 24px; }
+}

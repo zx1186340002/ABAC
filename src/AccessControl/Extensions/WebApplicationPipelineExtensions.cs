@@ -1,4 +1,4 @@
-﻿using AccessControl.Components;
+using AccessControl.Components;
 using AccessControl.Security;
 using AccessControl.Services;
 
@@ -43,7 +43,7 @@ public static class WebApplicationPipelineExtensions
             var user = await snapshots.GetAsync(current.Principal);
             return user is null
                 ? Results.Unauthorized()
-                : Results.Ok(new { user.Id, user.UserName, user.DepartmentCode });
+                : Results.Ok(new { user.Id, user.UserName });
         }).RequireAuthorization();//用户登录的身份真 
 
 

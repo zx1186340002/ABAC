@@ -1,0 +1,11 @@
+@if (Operation == When)
+{
+    @if (Error is not null) { <p class="notice error" role="alert">@Error</p> }
+    @if (Message is not null) { <p class="notice success" role="status">@Message</p> }
+}
+@code {
+    [Parameter] public string Operation { get; set; } = "";
+    [Parameter] public string When { get; set; } = "";
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public string? Message { get; set; }
+}

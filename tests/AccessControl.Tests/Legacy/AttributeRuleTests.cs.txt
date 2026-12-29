@@ -1,0 +1,168 @@
+using AccessControl.Data;
+using AccessControl.Security;
+using AccessControl.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.DependencyInjection;
+
+internal static class AttributeRuleTests
+{
+    private static int passed;
+    public static async Task RunAsync(IServiceProvider services)
+    {
+        Check(AccessHours.Allows(["08:30-17:00"], new(2026, 12, 17, 8, 30, 0)), "Time start inclusive, minutes supported");
+        Check(!AccessHours.Allows(["08:30-17:00"], new(2026, 12, 17, 17, 0, 0)), "Time end exclusive");
+        Check(!AccessHours.IsValid("22:00-06:00") && !AccessHours.Allows(["22:00-06:00"], new(2026, 12, 17, 2, 0, 0)), "Reversed same-day time rejected");
+        Check(!AccessHours.IsValid("08:00-08:00") && !AccessHours.IsValid("24:00-24:00"), "Equal endpoints and midnight start rejected");
+        Check(AccessHours.Allows([AccessHours.AllDay], new(2026, 12, 17, 23, 59, 0)), "24:00 accepted as all-day end");
+        Check(AccessHours.Allows(["08:00-12:00", "13:00-18:00"], new(2026, 12, 17, 14, 0, 0))
+            && !AccessHours.Allows(["08:00-12:00", "13:00-18:00"], new(2026, 12, 17, 12, 30, 0)), "Multiple ranges allow either interval but exclude the gap");
+        Check(AccessHours.Allows(["8-17"], new(2026, 12, 17, 9, 0, 0)), "Legacy hour syntax preserved");
+        Check(!AccessHours.Allows([], DateTime.UtcNow) && !AccessHours.Allows(["0-24", "bad"], DateTime.UtcNow), "Missing or malformed hours fail closed");
+        await CheckMigration();
+
+        using var adminScope = services.CreateScope();
+        using var operatorScope = services.CreateScope();
+        var auth = adminScope.ServiceProvider.GetRequiredService<AuthService>();
+        var tokens = services.GetRequiredService<JwtTokenGenerator>();
+        var snapshots = services.GetRequiredService<UserAuthSnapshotService>();
+        var factory = services.GetRequiredService<IDbContextFactory<AuthDbContext>>();
+        var current = adminScope.ServiceProvider.GetRequiredService<CurrentUserContext>();
+        var operatorCurrent = operatorScope.ServiceProvider.GetRequiredService<CurrentUserContext>();
+        var users = adminScope.ServiceProvider.GetRequiredService<UserManagementService>();
+        var roles = adminScope.ServiceProvider.GetRequiredService<RoleManagementService>();
+        var attributes = adminScope.ServiceProvider.GetRequiredService<AttributeManagementService>();
+        var operatorUsers = operatorScope.ServiceProvider.GetRequiredService<UserManagementService>();
+        var operatorAttributes = operatorScope.ServiceProvider.GetRequiredService<AttributeManagementService>();
+        async Task SignInAdmin() => current.Set((await tokens.ValidateAsync((await auth.LoginAsync("admin", "TestingOnly-Admin123!")).AccessToken))!);
+        async Task SignInOperator() => operatorCurrent.Set((await tokens.ValidateAsync((await auth.LoginAsync("rule_operator", "TestingOnly-Operator123!")).AccessToken))!);
+        await SignInAdmin();
+        await users.CreateAsync("rule_operator", "TestingOnly-Operator123!", "IT");
+        await users.CreateAsync("rule_target", "TestingOnly-Target123!", "IT");
+        await users.CreateAsync("rule_other", "TestingOnly-Other123!", "HR");
+        var people = (await attributes.UsersAsync()).Items;
+        var op = people.Single(u => u.UserName == "rule_operator");
+        var target = people.Single(u => u.UserName == "rule_target");
+        var other = people.Single(u => u.UserName == "rule_other");
+        var admin = people.Single(u => u.UserName == "admin");
+        var permissions = await roles.PermissionsAsync();
+        Guid Permission(string code) => permissions.Single(p => p.Code == code).Id;
+        await roles.SaveAsync(null, "规则测试", DataScope.All, true, [Permission("user:view"), Permission("user:edit")]);
+        var role = (await roles.ListAsync()).Single(r => r.Name == "规则测试");
+        await users.SetGrantsAsync(op.Id, [role.Id], [new(AccessHours.Key, AccessHours.AllDay)]);
+        await attributes.SaveAsync(target.Id, [new(AccessHours.Key, AccessHours.AllDay), new("SceneCode", "A"), new("Legacy", "keep")]);
+        await SignInOperator();
+        await Reject(() => operatorAttributes.SaveDefinitionAsync(null, "NoRights", "拒绝", "user:view", "", ""), "Direct DI rule creation requires management permission");
+        await Reject(() => operatorAttributes.SaveAsync(target.Id, [new(AccessHours.Key, AccessHours.AllDay)]), "Direct DI attribute edit requires management permission");
+        await Reject(() => attributes.SaveDefinitionAsync(null, "BadRule", "缺少规则", "", "", ""), "Definition requires a rule");
+        await Reject(() => attributes.SaveDefinitionAsync(null, "AccessUtcHours", "内置", "user:view", "", ""), "Built-in attributes cannot be redefined");
+        await Reject(() => attributes.SaveDefinitionAsync(null, "BadScope", "不完整", "user:view", "SceneCode", ""), "Incomplete scope rejected");
+        await Reject(() => attributes.SaveAsync(target.Id, []), "Required access time cannot be removed");
+        await Reject(() => attributes.SaveAsync(target.Id, [new(AccessHours.Key, "22:00-06:00")]), "Backend rejects reversed time even when UI bypassed");
+        await Reject(() => attributes.SaveAsync(target.Id, [new(AccessHours.Key, "8-17"), new(AccessHours.Key, "08:00-17:00")]), "Equivalent time ranges cannot be duplicated");
+        await Reject(() => attributes.SaveAsync(target.Id, [new(AccessHours.Key, AccessHours.AllDay), new("DepartmentCode", "IT"), new("DepartmentCode", " IT ")]), "Trimmed duplicate departments rejected");
+        await Reject(() => attributes.SaveAsync(target.Id, [new(AccessHours.Key, AccessHours.AllDay), new("DepartmentCode", " ")]), "Empty attribute rows rejected");
+        var manyHours = Enumerable.Range(0, 9).Select(i => new AttributeInput(AccessHours.Key, $"{i}-{i + 1}")).ToArray();
+        await Reject(() => attributes.SaveAsync(target.Id, manyHours), "Time ranges limited to eight");
+        var manyDepartments = Enumerable.Range(0, 21).Select(i => new AttributeInput("DepartmentCode", $"D{i}")).ToArray();
+        await Reject(() => attributes.SaveAsync(target.Id, [new(AccessHours.Key, AccessHours.AllDay), ..manyDepartments]), "Departments limited to twenty");
+        await using (var db = await factory.CreateDbContextAsync())
+            Check((await AttributeManagementService.ValidateAsync(db, [..manyHours.Take(8), ..manyDepartments.Take(20)])).Length == 28, "Multiple valid ranges and departments accepted at limits");
+        await attributes.SaveDefinitionAsync(null, "AreaAAccess", "A 区域资格", "user:view", "SceneCode", "A");
+        Check(await snapshots.GetAsync(current.Principal) is not null && await snapshots.GetAsync(operatorCurrent.Principal) is not null, "New rule preserves sessions while refreshing attribute snapshots");
+        var definition = (await attributes.DefinitionsAsync()).Single();
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            Check(await db.UserAttributes.CountAsync(a => a.AttrKey == "AreaAAccess" && a.AttrValue == "false") == await db.Users.CountAsync(), "New attribute defaults false for every existing user");
+            Check(await db.UserAttributes.AnyAsync(a => a.UserId == target.Id && a.AttrKey == "Legacy" && a.AttrValue == "keep")
+                && await db.UserRoles.AnyAsync(r => r.UserId == op.Id && r.RoleId == role.Id), "New definition preserves existing attributes and role assignments");
+        }
+        var filtered = await operatorUsers.ListAsync("rule_", pageSize: 1);
+        Check(filtered.Total == 2 && filtered.Items.Count == 1 && filtered.Items[0].Id != target.Id, "Custom resource rule filters SQL count and pagination");
+        await Reject(async () => { await operatorUsers.GetAsync(target.Id); }, "Detail read agrees with list filtering");
+        await operatorUsers.UpdateAsync(target.Id, "IT", true);
+        Check(true, "View rule does not restrict a different permission");
+        await users.CreateAsync("rule_new", "TestingOnly-New123!", "IT");
+        var newUser = (await attributes.UsersAsync()).Items.Single(u => u.UserName == "rule_new");
+        var newAttributes = await attributes.GetAsync(newUser.Id);
+        Check(newAttributes.Any(a => a.Key == "AreaAAccess" && a.Value == "false") && newAttributes.Any(a => a.Key == AccessHours.Key), "New users receive required time and all custom attributes default false");
+        async Task SetFlag(Guid id, string code, string value)
+        {
+            var values = await attributes.GetAsync(id);
+            await attributes.SaveAsync(id, values.Select(a => a.Key == code ? a with { Value = value } : a).ToArray());
+        }
+        await SetFlag(op.Id, "AreaAAccess", "true");
+        Check(await snapshots.GetAsync(operatorCurrent.Principal) is null, "Changing a user attribute revokes its cached token");
+        await SignInOperator();
+        Check((await operatorUsers.GetAsync(target.Id)).User.Id == target.Id, "Explicit grant allows matching resource");
+        await attributes.SaveDefinitionAsync(definition.Id, definition.Code, definition.Name, "user:edit", "DepartmentCode", "IT");
+        Check(await snapshots.GetAsync(operatorCurrent.Principal) is not null, "Editing a rule does not force a login");
+        Check((await attributes.GetAsync(op.Id)).Single(a => a.Key == "AreaAAccess").Value == "true", "Rule edit preserves per-user values");
+        await SetFlag(op.Id, "AreaAAccess", "false"); await SignInOperator();
+        await Reject(() => operatorUsers.UpdateAsync(target.Id, "IT", false), "Edited rule immediately denies matching write");
+        await operatorUsers.UpdateAsync(other.Id, "HR", true);
+        await Reject(() => operatorUsers.UpdateAsync(other.Id, "IT", true), "Destination scope checked before save");
+        Check((await users.GetAsync(other.Id)).User.DepartmentCode == "HR", "Denied destination update rolls back");
+        await attributes.SaveDefinitionAsync(null, "SecondGate", "第二项资格", "user:edit", "SceneCode", "A");
+        await SignInAdmin();
+        await SetFlag(op.Id, "AreaAAccess", "true"); await SignInOperator();
+        await Reject(() => operatorUsers.UpdateAsync(target.Id, "IT", true), "All applicable custom rules must pass");
+        await SetFlag(op.Id, "SecondGate", "true"); await SignInOperator();
+        await operatorUsers.UpdateAsync(target.Id, "IT", true);
+        await roles.SaveAsync(role.Id, role.Name, DataScope.Department, true, [Permission("user:view"), Permission("user:edit"), Permission("attribute:manage")]);
+        await SignInOperator();
+        await Reject(() => operatorUsers.UpdateAsync(other.Id, "HR", true), "Custom grants never override default department restriction");
+        Check((await operatorAttributes.DefinitionsAsync()).Count == 2, "Delegated attribute manager can manage definitions");
+        await operatorAttributes.SaveAsync(other.Id, await attributes.GetAsync(other.Id));
+        await Reject(() => operatorAttributes.SaveAsync(admin.Id, awaitValues()), "Delegated manager cannot modify superadmin attributes");
+        AttributeInput[] awaitValues() => [new(AccessHours.Key, AccessHours.AllDay), new("AreaAAccess", "false"), new("SecondGate", "false")];
+        var opValues = await attributes.GetAsync(op.Id);
+        await Reject(() => attributes.SaveAsync(op.Id, opValues.Where(a => a.Key != "AreaAAccess").ToArray()), "Custom attributes cannot be omitted");
+        await Reject(() => attributes.SaveAsync(op.Id, [..opValues, new("AreaAAccess", "false")]), "Conflicting boolean values rejected");
+
+        // 缺失时间不能因超级管理员身份绕过；由测试直接破坏记录验证运行时防线。
+        var adminStamp = current.Principal.FindFirst("sst")!.Value;
+        await using (var db = await factory.CreateDbContextAsync()) await db.UserAttributes.Where(a => a.UserId == admin.Id && a.AttrKey == AccessHours.Key).ExecuteDeleteAsync();
+        await snapshots.RemoveAsync(admin.Id, adminStamp);
+        await Reject(async () => { await users.ListAsync(); }, "Superadmin with missing time is denied");
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            db.UserAttributes.Add(new SysUserAttribute { UserId = admin.Id, AttrKey = AccessHours.Key, AttrValue = AccessHours.AllDay });
+            await db.SaveChangesAsync();
+        }
+        await snapshots.RemoveAsync(admin.Id, adminStamp);
+        await attributes.SaveDefinitionAsync(definition.Id, definition.Code, definition.Name, "user:view", "", "");
+        await SignInAdmin();
+        await Reject(async () => { await users.ListAsync(); }, "Global rule defaults false even for superadmin");
+        await SetFlag(admin.Id, "AreaAAccess", "true"); await SignInAdmin();
+        Check((await users.ListAsync()).Total > 0, "Management entry can recover a default-denied business permission");
+        Console.WriteLine($"PASS: {passed} attribute/rule assertions.");
+    }
+
+    private static async Task CheckMigration()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"attribute-migration-{Guid.NewGuid():N}.db");
+        await using var db = new AuthDbContext(new DbContextOptionsBuilder<AuthDbContext>().UseSqlite($"Data Source={file}").Options);
+        await db.GetService<IMigrator>().MigrateAsync("20261210013504_InitialAuth");
+        var missing = new SysUser { UserName = "missing", NormalizedUserName = "MISSING", DepartmentCode = "IT" };
+        var existing = new SysUser { UserName = "existing", NormalizedUserName = "EXISTING", DepartmentCode = "HR" };
+        existing.Attributes.Add(new SysUserAttribute { UserId = existing.Id, AttrKey = AccessHours.Key, AttrValue = "8-17" });
+        db.Users.AddRange(missing, existing); await db.SaveChangesAsync();
+        await db.Database.MigrateAsync(); db.ChangeTracker.Clear();
+        Check(await db.UserAttributes.AnyAsync(a => a.UserId == missing.Id && a.AttrValue == AccessHours.AllDay), "Upgrade backfills missing access hours");
+        Check(await db.UserAttributes.CountAsync(a => a.UserId == existing.Id) == 1
+            && await db.UserAttributes.AnyAsync(a => a.UserId == existing.Id && a.AttrValue == "8-17"), "Upgrade preserves existing time configuration");
+    }
+    private static void Check(bool condition, string name)
+    {
+        if (!condition) throw new Exception($"FAIL: {name}");
+        passed++; Console.WriteLine($"PASS {name}");
+    }
+    private static async Task Reject(Func<Task> action, string name)
+    {
+        try { await action(); }
+        catch (AppException) { Check(true, name); return; }
+        throw new Exception($"FAIL: {name} was allowed");
+    }
+}

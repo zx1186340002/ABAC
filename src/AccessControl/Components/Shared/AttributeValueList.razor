@@ -1,0 +1,64 @@
+<fieldset class="attribute-fields" disabled="@ReadOnly">
+    @foreach (var row in _rows)
+    {
+        <div class="value-list-row" @key="row">
+            <label>@Label
+                @if (Choices is null)
+                {
+                    <input @bind="row.Value" @bind:event="oninput" @bind:after="Changed" @onblur="() => Check(row)" maxlength="128" placeholder="填写一个可选值" aria-invalid="@(row.Error is null ? "false" : "true")" />
+                }
+                else
+                {
+                    <select @bind="row.Value" @bind:after="Changed" aria-invalid="@(row.Error is null ? "false" : "true")">
+                        <option value="">请选择一个值</option>
+                        @foreach (var value in Available(row)) { <option value="@value">@value</option> }
+                    </select>
+                }
+                <FieldError Message="@row.Error" />
+            </label>
+            @if (!ReadOnly) { <button type="button" @onclick="() => Remove(row)">删除</button> }
+        </div>
+    }
+    @if (!ReadOnly)
+    {
+        <button type="button" disabled="@(!CanAdd)" @onclick="Add">＋ 添加一个值</button>
+        <p class="muted small">最多 8 个值。先填写或选择上一项，已选值不会出现在其他下拉框中。</p>
+    }
+    @if (_rows.Count == 0) { <p class="muted small">未分配</p> }
+    <FieldError Message="@_error" />
+</fieldset>
+
+@code {
+    [Parameter] public string[] Values { get; set; } = [];
+    [Parameter] public string[]? Choices { get; set; }
+    [Parameter] public string Label { get; set; } = "属性值";
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public bool Required { get; set; }
+    private string[]? _loaded;
+    private List<Row> _rows = [];
+    private string? _error;
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_loaded, Values)) return;
+        _loaded = Values; _rows = Values.Select(v => new Row { Value = v }).ToList(); _error = null;
+        if (Required && _rows.Count == 0) _rows.Add(new());
+    }
+    private IEnumerable<string> Available(Row row) => (Choices ?? []).Where(v => v == row.Value || !_rows.Any(other => other != row && other.Value == v));
+    private bool CanAdd => _rows.Count < AttributeManagementService.MaxValues && _rows.All(r => r.Value.Trim().Length > 0)
+        && _rows.Select(r => r.Value.Trim()).Distinct(StringComparer.Ordinal).Count() == _rows.Count
+        && (Choices is null || Choices.Any(v => !_rows.Any(r => r.Value == v)));
+    private void Add() { if (CanAdd) _rows.Add(new()); }
+    private void Remove(Row row) { _rows.Remove(row); Changed(); }
+    private void Check(Row row) => row.Error = row.Value.Trim().Length is < 1 or > 128 ? "请填写或选择一个值，最多 128 字符。"
+        : Choices is not null && !Choices.Contains(row.Value, StringComparer.Ordinal) ? "该值已不在可选列表中，请重新选择。"
+        : _rows.Any(r => r != row && r.Value.Trim() == row.Value.Trim()) ? "值不能重复。" : null;
+    private void Changed() { _error = null; foreach (var row in _rows) Check(row); }
+    public bool Validate()
+    {
+        foreach (var row in _rows) Check(row);
+        _error = _rows.Count > AttributeManagementService.MaxValues ? "最多保留 8 个值。" : Required && _rows.Count == 0 ? "请至少添加一个值。" : null;
+        StateHasChanged(); return _error is null && _rows.All(r => r.Error is null);
+    }
+    public string[] Read() => _rows.Select(r => r.Value.Trim()).ToArray();
+    private sealed class Row { public string Value { get; set; } = ""; public string? Error { get; set; } }
+}

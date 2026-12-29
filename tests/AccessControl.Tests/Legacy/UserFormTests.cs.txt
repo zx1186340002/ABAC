@@ -1,0 +1,113 @@
+using System.Collections;
+using System.Net;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using AccessControl.Components;
+using AccessControl.Data;
+using AccessControl.Security;
+using AccessControl.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Rendering;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+internal static class UserFormTests
+{
+    public static async Task RunAsync(IServiceProvider services, Guid target)
+    {
+        var passed = 0;
+        void Check(bool condition, string name) { if (!condition) throw new Exception($"FAIL: {name}"); passed++; Console.WriteLine($"PASS {name}"); }
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () => {
+            UserList users = null!;
+            var root = await renderer.RenderComponentAsync<Probe<UserList>>(ParameterView.FromDictionary(new Dictionary<string, object?> {
+                [nameof(Probe<UserList>.Capture)] = (Action<UserList>)(value => users = value)
+            }));
+            string Html() => WebUtility.HtmlDecode(root.ToHtmlString());
+            static bool Near(string html, string label, string error) => Regex.IsMatch(html, $"<label>{Regex.Escape(label)}<input[^>]*>\\s*<small[^>]*role=\"alert\"[^>]*>{Regex.Escape(error)}");
+            await Act(users, "NewUser"); await Act(users, "Create");
+            Check(Near(Html(), "用户名", "用户名须为 3～64 位字母、数字或 _ . @ -。")
+                && Near(Html(), "初始密码", "密码须为 12～128 位，并包含字母和数字。")
+                && Near(Html(), "部门编码", "部门编码必填，长度为 1～64 字符。"), "Empty create shows all field errors immediately under inputs");
+            Set(users, "_name", "admin"); Set(users, "_password", "TestingOnly-User123!"); Set(users, "_department", "TEST_IT");
+            await Act(users, "Create");
+            Check(Near(Html(), "用户名", "用户名已存在。") && Html().Contains("value=\"TestingOnly-User123!\"")
+                && Html().Contains("创建账号"), "Backend duplicate username stays next to username and preserves input");
+            Set(users, "_name", "form_ranges"); await Act(users, "CheckField", "UserName", true);
+            Check(!Html().Contains("用户名已存在。"), "Correcting a field removes its obsolete error");
+
+            var hours = (AccessHoursEditor)Get(users, "_createHoursEditor")!;
+            var ranges = (IList)Get(hours, "_ranges")!;
+            Range(ranges[0]!, "08:00", "08:00"); await Act(users, "Create");
+            Check(Html().Contains("结束时间必须晚于开始时间。") && Html().Contains("aria-invalid=\"true\""), "Equal time endpoints show an inline end-time error");
+            Range(ranges[0]!, "08:00", "12:00"); await Act(hours, "Add");
+            Check(ranges.Count == 2, "Add time appends one start/end pair");
+            await Act(hours, "Add");
+            Check(ranges.Count == 2, "Incomplete pair blocks adding another time row");
+            Range(ranges[1]!, "08:00", "12:00"); await Act(users, "Create");
+            Check(Html().Contains("该时间段已存在"), "Duplicate ranges show row-local feedback");
+            Range(ranges[1]!, "13:00", "18:00"); await Act(users, "Create");
+            Check(Html().Contains("用户已创建") && !Html().Contains("创建账号"), "Successful list-based creation closes editor and shows real success text");
+            var factory = services.GetRequiredService<IDbContextFactory<AuthDbContext>>();
+            Guid created;
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                created = (await db.Users.SingleAsync(u => u.UserName == "form_ranges")).Id;
+                var saved = await db.UserAttributes.Where(a => a.UserId == created && a.AttrKey == AccessHours.Key).Select(a => a.AttrValue).OrderBy(v => v).ToArrayAsync();
+                Check(saved.SequenceEqual(new[] { "08:00-12:00", "13:00-18:00" }), "Time list persists as compatible attribute rows");
+            }
+            await services.GetRequiredService<UserManagementService>().DeleteAsync(created);
+            await Act(users, "Edit", target);
+            Set(users, "_department", ""); await Act(users, "Save");
+            // 每次重新渲染都会触发 AuthorizeView 的异步策略检查。
+            await WaitFor(() => Html().Contains("保存基本信息"));
+            Check(Near(Html(), "部门编码", "部门编码必填，长度为 1～64 字符。") && Html().Contains("保存基本信息"), "Invalid update stays in editor beside department input");
+            Check(Regex.Matches(Html(), "部门编码必填，长度为 1～64 字符。").Count == 1, "Department field error does not leak into allowed-department attributes");
+            Set(users, "_password", "short"); await Act(users, "ResetPassword");
+            await WaitFor(() => Html().Contains("重置并撤销会话"));
+            Check(Near(Html(), "新密码", "密码须为 12～128 位，并包含字母和数字。"), "Reset password validates beside its own input");
+            var attributes = (AttributeEditor)Get(users, "_attributeEditor")!;
+            var editedHours = (AccessHoursEditor)Get(attributes, "_hoursEditor")!;
+            Range(((IList)Get(editedHours, "_ranges")!)[0]!, "22:00", "06:00"); await Act(users, "SaveAttributes");
+            Check(Html().Contains("结束时间必须晚于开始时间。"), "Editing attributes rejects reversed time inline");
+
+            AttributeManagement rules = null!;
+            var ruleRoot = await renderer.RenderComponentAsync<Probe<AttributeManagement>>(ParameterView.FromDictionary(new Dictionary<string, object?> {
+                [nameof(Probe<AttributeManagement>.Capture)] = (Action<AttributeManagement>)(value => rules = value)
+            }));
+            await Act(rules, "SaveDefinition");
+            var ruleHtml = WebUtility.HtmlDecode(ruleRoot.ToHtmlString());
+            Check(Near(ruleHtml, "属性名称", "属性名称必填，长度为 1～64 字符。") && ruleHtml.Contains("请选择适用操作。"), "Rule form reports each missing field locally");
+        });
+        Console.WriteLine($"PASS: {passed} user-form interaction assertions.");
+    }
+    private static object? Get(object instance, string field) => instance.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(instance);
+    private static async Task WaitFor(Func<bool> ready) { for (var attempt = 0; attempt < 100 && !ready(); attempt++) await Task.Delay(20); }
+    private static void Set(object instance, string field, object value) => instance.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(instance, value);
+    private static void Range(object row, string start, string end) { row.GetType().GetProperty("Start")!.SetValue(row, start); row.GetType().GetProperty("End")!.SetValue(row, end); }
+    // 调用实际组件事件并重新渲染，验证服务结果、保留输入及生成的错误位置。
+    private static async Task Act(ComponentBase component, string method, params object[] args)
+    {
+        if (component.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(component, args) is Task task) await task;
+        typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(component, null);
+    }
+    public sealed class Probe<T> : ComponentBase where T : IComponent
+    {
+        [Inject] public AuthenticationStateProvider Auth { get; set; } = null!;
+        [Parameter] public Action<T> Capture { get; set; } = null!;
+        protected override void BuildRenderTree(RenderTreeBuilder builder)
+        {
+            builder.OpenComponent<CascadingValue<Task<AuthenticationState>>>(0);
+            builder.AddAttribute(1, "Value", Auth.GetAuthenticationStateAsync());
+            builder.AddAttribute(2, "ChildContent", (RenderFragment)(content => {
+                content.OpenComponent<T>(0);
+                content.AddComponentReferenceCapture(1, value => Capture((T)value));
+                content.CloseComponent();
+            }));
+            builder.CloseComponent();
+        }
+    }
+}

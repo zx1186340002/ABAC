@@ -5,260 +5,148 @@ using System.Text;
 using AccessControl.Data;
 using AccessControl.Security;
 using AccessControl.Services;
-using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.Extensions.Logging.Abstractions;
-using System.Data.Common;
-using StackExchange.Redis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using static TestLog;
 
 internal static class IntegrationSuite
 {
-    private static int passed;
-    public static async Task Main()
+    public static async Task<int> Main(string[] args)
     {
-        var testDirectory = Path.Combine(Path.GetTempPath(), "access-control-tests", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(testDirectory);
-        Environment.SetEnvironmentVariable("ConnectionStrings__AuthDatabase", $"Data Source={Path.Combine(testDirectory, "auth.db")};Foreign Keys=True");
-        Environment.SetEnvironmentVariable("Jwt__SigningKey", "test-only-key-please-never-use-in-production-1234567890");
-        Environment.SetEnvironmentVariable("Bootstrap__Password", "TestingOnly-Admin123!");
-        var sql = new QueryCounter();
-        await using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => {
-            builder.UseContentRoot(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../src/AccessControl")));
-            builder.ConfigureServices(services => services.AddDbContextFactory<AuthDbContext>(options => options.AddInterceptors(sql)));
+        if (args.Length > 0 && args[0] == "--seed")
+        {
+            if (args.Length != 3) throw new ArgumentException("--seed <absolute database path> <output directory>");
+            await ManualTestData.SeedAsync(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]));
+            return 0;
+        }
+        DirectoryPath = Path.Combine(TestApp.Root, "artifacts/tests", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(DirectoryPath);
+        await Group("启动与测试套件", async () => {
+            await using var app = new TestApp(DirectoryPath);
+            await Group("JWT、刷新令牌、账号管理与 HTTP", () => Authentication(app));
+            await Group("角色、ABAC 与属性管理", () => AttributeRuleTests.RunAsync(app));
+            await Group("Redis 缓存与故障降级", () => RedisTests.RunAsync(app));
+            await Group("Blazor 属性编辑器", AttributeEditorTests.RunAsync);
+            await Group("Blazor 用户表单与角色分区", () => UserFormTests.RunAsync(app));
+            await Group("Blazor 会话同步", () => SessionStateTests.RunAsync(app.Services));
+            await Group("数据库迁移", () => MigrationTests.RunAsync(DirectoryPath));
+            await Group("用户系统审计记录", () => UserAuditTests.RunAsync(DirectoryPath));
+            await Group("可重复导入的手工测试数据", () => DemoDataTests.RunAsync(DirectoryPath));
         });
-        using var client = app.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        using var adminScope = app.Services.CreateScope();
-        var auth = adminScope.ServiceProvider.GetRequiredService<AuthService>();
-        var tokens = app.Services.GetRequiredService<JwtTokenGenerator>();
-        var snapshots = app.Services.GetRequiredService<UserAuthSnapshotService>();
-        var stamps = app.Services.GetRequiredService<RedisSecurityStampCache>();
-        var redis = app.Services.GetRequiredService<IConnectionMultiplexer>();
-        var factory = app.Services.GetRequiredService<IDbContextFactory<AuthDbContext>>();
-        var adminCurrent = adminScope.ServiceProvider.GetRequiredService<CurrentUserContext>();
-        var users = adminScope.ServiceProvider.GetRequiredService<UserManagementService>();
-        var roles = adminScope.ServiceProvider.GetRequiredService<RoleManagementService>();
+        await Save();
+        return Failed == 0 ? 0 : 1;
+    }
 
-        Check((await client.GetAsync("/health")).StatusCode == HttpStatusCode.OK, "Application boots and applies SQLite migration");
-        Check((await client.GetAsync("/users")).StatusCode == HttpStatusCode.OK, "Direct protected-route navigation serves anonymous shell");
-        Check((await client.GetAsync("/api/me")).StatusCode == HttpStatusCode.Unauthorized, "REST rejects missing JWT");
-        var adminTokens = await auth.LoginAsync("ADMIN", "TestingOnly-Admin123!");
-        var adminPrincipal = await tokens.ValidateAsync(adminTokens.AccessToken) ?? throw new Exception("Invalid login token");
-        adminCurrent.Set(adminPrincipal);
-        Check(adminPrincipal.Identity?.Name == "admin", "Case-insensitive login and JWT name mapping");
-        Check(!stamps.IsDegraded && await redis.GetDatabase().PingAsync() < TimeSpan.FromSeconds(5), "Real Redis is reachable (not silently testing DB fallback)");
-        await snapshots.GetAsync(adminPrincipal);
-        var warmQueries = sql.Reads;
-        await snapshots.GetAsync(adminPrincipal);
-        Check(sql.Reads == warmQueries, "Warm GetAsync checks Redis stamp and snapshot with ZERO SQLite SELECTs");
-        var snapshotKey = stamps.SnapshotKey($"auth:{adminPrincipal.FindFirstValue("sub")}:{adminPrincipal.FindFirstValue("sst")}");
-        Check(await redis.GetDatabase().KeyExistsAsync(snapshotKey), "Full versioned permission snapshot is stored in Redis");
-        var freshSnapshots = new UserAuthSnapshotService(factory, stamps);
-        var fromRedis = await freshSnapshots.GetAsync(adminPrincipal);
-        Check(fromRedis?.Stamp == adminPrincipal.FindFirstValue("sst") && sql.Reads == warmQueries,
-            "Fresh snapshot service restores full snapshot from Redis without local memory or SQL");
-        var adminKey = stamps.Key(Guid.Parse(adminPrincipal.FindFirstValue("sub")!));
-        Check(await redis.GetDatabase().StringGetAsync(adminKey) == adminPrincipal.FindFirstValue("sst"), "Redis contains the enabled user's security stamp");
-        var ttl = await redis.GetDatabase().KeyTimeToLiveAsync(adminKey);
-        Check(ttl > TimeSpan.Zero && ttl <= TimeSpan.FromMinutes(5), "Redis stamps have bounded TTL");
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminTokens.AccessToken);
-        Check((await client.GetAsync("/api/me")).StatusCode == HttpStatusCode.OK, "JwtBearer and DI share token validation");
-
-        var jwt = new JsonWebToken(adminTokens.AccessToken);
-        Check(!jwt.Claims.Any(c => c.Type is "permission" or "role"), "JWT does not embed cached permissions");
-        var split = adminTokens.AccessToken.Split('.');
-        split[1] = Base64UrlEncoder.Encode(Encoding.UTF8.GetBytes("{\"sub\":\"attacker\"}"));
-        Check(await tokens.ValidateAsync(string.Join('.', split)) is null, "Tampered JWT rejected");
+    private static async Task Authentication(TestApp app)
+    {
+        Check((await app.Client.GetAsync("/health")).StatusCode == HttpStatusCode.OK, "HTTP 健康检查成功");
+        Check((await app.Client.GetAsync("/users")).StatusCode == HttpStatusCode.OK, "用户页面匿名加载外壳");
+        Check((await app.Client.GetAsync("/api/me")).StatusCode == HttpStatusCode.Unauthorized, "无 JWT 的 API 请求被拒绝");
+        using var admin = await app.Login("ADMIN", TestApp.Password);
+        Check(admin.Current.Principal.Identity?.Name == "admin", "登录用户名忽略大小写，JWT 名称映射正确");
+        app.Client.DefaultRequestHeaders.Authorization = new("Bearer", admin.Pair.AccessToken);
+        Check((await app.Client.GetAsync("/api/me")).StatusCode == HttpStatusCode.OK, "合法 JWT 通过 HTTP 认证");
+        var jwt = new JsonWebToken(admin.Pair.AccessToken);
+        Check(!jwt.Claims.Any(c => c.Type is "role" or "permission"), "JWT 不内嵌权限快照");
+        var parts = admin.Pair.AccessToken.Split('.');
+        parts[1] = Base64UrlEncoder.Encode(Encoding.UTF8.GetBytes("{\"sub\":\"attacker\"}"));
+        Check(await app.Tokens.ValidateAsync(string.Join('.', parts)) is null, "篡改 JWT 被拒绝");
         var settings = app.Services.GetRequiredService<JwtSettings>();
         string Forge(string issuer, string audience, DateTime expires, string key) => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor {
             Issuer = issuer, Audience = audience, IssuedAt = expires.AddMinutes(-30), NotBefore = expires.AddMinutes(-30), Expires = expires,
             Subject = new ClaimsIdentity([new Claim("sub", Guid.NewGuid().ToString())]),
             SigningCredentials = new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)), SecurityAlgorithms.HmacSha256)
         });
-        Check(await tokens.ValidateAsync(Forge("wrong", settings.Audience, DateTime.UtcNow.AddMinutes(1), settings.SigningKey)) is null, "Wrong issuer rejected");
-        Check(await tokens.ValidateAsync(Forge(settings.Issuer, "wrong", DateTime.UtcNow.AddMinutes(1), settings.SigningKey)) is null, "Wrong audience rejected");
-        Check(await tokens.ValidateAsync(Forge(settings.Issuer, settings.Audience, DateTime.UtcNow.AddMinutes(-1), settings.SigningKey)) is null, "Expired JWT rejected without clock skew");
-        Check(await tokens.ValidateAsync(Forge(settings.Issuer, settings.Audience, DateTime.UtcNow.AddMinutes(1), new string('x', 48))) is null, "Wrong signing key rejected");
-        await Reject(() => auth.LoginAsync("admin", "incorrect"), "Wrong password rejected");
+        foreach (var (issuer, audience, expiry, key, name) in new[] {
+            ("wrong", settings.Audience, DateTime.UtcNow.AddMinutes(1), settings.SigningKey, "错误签发者"),
+            (settings.Issuer, "wrong", DateTime.UtcNow.AddMinutes(1), settings.SigningKey, "错误受众"),
+            (settings.Issuer, settings.Audience, DateTime.UtcNow.AddMinutes(-1), settings.SigningKey, "过期令牌"),
+            (settings.Issuer, settings.Audience, DateTime.UtcNow.AddMinutes(1), new string('x',48), "错误签名") })
+            Check(await app.Tokens.ValidateAsync(Forge(issuer, audience, expiry, key)) is null, name + "被拒绝");
+        Check(await app.Tokens.ValidateAsync(null) is null && await app.Tokens.ValidateAsync("garbage") is null, "空和畸形 JWT 被拒绝");
+        await Reject(() => admin.Auth.LoginAsync("admin", "wrong"), "错误密码被拒绝");
+        await Reject(() => admin.Users.CreateAsync("weak", "weak"), "弱密码被拒绝");
+        await Reject(() => admin.Users.CreateAsync("", TestApp.UserPassword), "空用户名被拒绝");
+        await Reject(() => admin.Users.CreateAsync("old_dept", TestApp.UserPassword, "IT"), "禁止旧固定部门字段");
+        await Reject(() => admin.Users.CreateAsync("bad_hours", TestApp.UserPassword, accessHours: ["22:00-06:00"]), "创建时禁止跨午夜时段");
+        foreach (var name in new[] { "alice", "bob", "charlie", "hours_user", "no_roles" })
+            await admin.Users.CreateAsync(name, TestApp.UserPassword);
+        await Reject(() => admin.Users.CreateAsync("ALICE", TestApp.UserPassword), "用户名规范化唯一");
+        Check((await admin.Users.ListAsync()).Total == 6, "创建失败不产生残留用户");
+        using var alice = await app.Login("alice");
+        await Reject(() => alice.Users.ListAsync(), "没有角色时即使登录也不能查看列表");
+        await Reject(() => alice.Users.CreateAsync("illegal", TestApp.UserPassword), "普通账号不能创建账号");
+        await Reject(() => admin.Users.DeleteAsync(admin.Id), "不能删除本人或超级管理员");
+        await Reject(() => admin.Users.UpdateAsync(admin.Id, false), "不能停用本人");
+        await Reject(() => admin.Users.SetGrantsAsync(admin.Id, [], [new(AccessHours.Key, AccessHours.AllDay)]), "超管也不能给自己分配角色", "不能修改自己的");
+        await Reject(() => admin.Attributes.SaveAsync(admin.Id, [new(AccessHours.Key, AccessHours.AllDay)]), "超管也不能修改本人属性和时间", "不能修改自己的");
+        Check(await app.Snapshots.GetAsync(admin.Current.Principal) is not null, "被拒绝的本人授权操作不撤销会话");
 
-        await users.CreateAsync("alice", "TestingOnly-Alice123!", "IT");
-        await users.CreateAsync("bob", "TestingOnly-Bob123!", "HR");
-        await users.CreateAsync("charlie", "TestingOnly-Charlie123!", "IT");
-        await Reject(() => users.CreateAsync("ALICE", "TestingOnly-Alice123!", "IT"), "Normalized username uniqueness enforced");
-        await Reject(() => users.CreateAsync("weak", "weak", "IT"), "Weak passwords rejected");
-        var all = await users.ListAsync();
-        var alice = all.Items.Single(u => u.UserName == "alice");
-        var bob = all.Items.Single(u => u.UserName == "bob");
-        var charlie = all.Items.Single(u => u.UserName == "charlie");
-        var reader = (await roles.ListAsync()).Single();
-        await users.SetGrantsAsync(alice.Id, [reader.Id], []);
-
-        using var aliceScope = app.Services.CreateScope();
-        var aliceCurrent = aliceScope.ServiceProvider.GetRequiredService<CurrentUserContext>();
-        var aliceUsers = aliceScope.ServiceProvider.GetRequiredService<UserManagementService>();
-        async Task<TokenPair> SignInAlice()
+        var old = alice.Pair;
+        var oldStamp = alice.Current.Principal.FindFirstValue("sst");
+        var next = await alice.Auth.RefreshAsync(old.RefreshToken);
+        Check(next is not null && next.RefreshToken != old.RefreshToken && next.AccessToken != old.AccessToken, "刷新同时轮换双令牌");
+        var nextPrincipal = (await app.Tokens.ValidateAsync(next!.AccessToken))!;
+        Check(nextPrincipal.FindFirstValue("sst") == oldStamp && nextPrincipal.FindFirstValue("jti") != alice.Current.Principal.FindFirstValue("jti"), "正常刷新保留安全戳并更新 jti");
+        await using (var db = await app.Factory.CreateDbContextAsync())
         {
-            var pair = await auth.LoginAsync("alice", "TestingOnly-Alice123!");
-            aliceCurrent.Set((await tokens.ValidateAsync(pair.AccessToken))!); return pair;
+            var previous = await db.RefreshTokens.SingleAsync(t => t.TokenHash == JwtTokenGenerator.Hash(old.RefreshToken));
+            var replacement = await db.RefreshTokens.SingleAsync(t => t.TokenHash == JwtTokenGenerator.Hash(next.RefreshToken));
+            Check(previous.IsRevoked && previous.ConsumedAtUtc is not null, "旧刷新令牌标记已消耗");
+            Check(previous.FamilyId == replacement.FamilyId && previous.ExpiresAtUtc == replacement.ExpiresAtUtc, "轮换保留令牌家族和绝对过期时间");
+            Check(!await db.RefreshTokens.AnyAsync(t => t.TokenHash == next.RefreshToken), "数据库仅存刷新令牌哈希");
         }
-        var aliceTokens = await SignInAlice();
-        var department = await aliceUsers.ListAsync(pageSize: 1);
-        Check(department.Total == 3 && department.Items.Count == 1 && department.Items.All(u => u.DepartmentCode == "IT"), "Department ABAC runs in SQL before count and pagination");
-        await Reject(async () => { await aliceUsers.GetAsync(bob.Id); }, "Out-of-scope user read rejected");
-        await Reject(() => aliceUsers.UpdateAsync(charlie.Id, "IT", false), "Missing RBAC blocks direct DI write");
-        await Reject(() => aliceUsers.SetGrantsAsync(alice.Id, [reader.Id], []), "User cannot grant themselves roles");
+        Check(await alice.Auth.RefreshAsync(old.RefreshToken) is null, "重放旧刷新令牌被拒绝");
+        Check(await alice.Auth.RefreshAsync(next.RefreshToken) is null && await app.Snapshots.GetAsync(nextPrincipal) is null, "重放撤销后继令牌与 JWT");
+        await alice.Login("alice", TestApp.UserPassword);
+        var parallel = await Task.WhenAll(alice.Auth.RefreshAsync(alice.Pair.RefreshToken), alice.Auth.RefreshAsync(alice.Pair.RefreshToken));
+        Check(parallel.Count(p => p is not null) == 1, "并发刷新最多成功一次");
+        Check(await alice.Auth.RefreshAsync(parallel.Single(p => p is not null)!.RefreshToken) is null, "并发重放同样撤销后继令牌");
+        Check(await alice.Auth.RefreshAsync("short") is null, "短刷新令牌被拒绝，事务正常释放");
+        await alice.Login("alice", TestApp.UserPassword);
+        await alice.Auth.LogoutAllAsync(alice.Pair.RefreshToken);
+        Check(await app.Snapshots.GetAsync(alice.Current.Principal) is null && await alice.Auth.RefreshAsync(alice.Pair.RefreshToken) is null, "退出撤销所有会话");
+        await alice.Login("alice", TestApp.UserPassword);
+        await admin.Users.ResetPasswordAsync(alice.Id, "Changed-Alice123!");
+        Check(await app.Snapshots.GetAsync(alice.Current.Principal) is null && await alice.Auth.RefreshAsync(alice.Pair.RefreshToken) is null, "重置密码撤销双令牌");
+        await Reject(() => alice.Auth.LoginAsync("alice", TestApp.UserPassword), "旧密码失效");
+        await alice.Login("alice", "Changed-Alice123!");
 
-        var permissionList = await roles.PermissionsAsync();
-        Guid Perm(string code) => permissionList.Single(p => p.Code == code).Id;
-        await roles.SaveAsync(null, "IT_EDITOR", "IT editor", DataScope.Department, true, [Perm("user:edit")]);
-        var editor = (await roles.ListAsync()).Single(r => r.Code == "IT_EDITOR");
-        await roles.SaveAsync(null, "ALL_READER", "All reader", DataScope.All, true, [Perm("user:view")]);
-        var allReader = (await roles.ListAsync()).Single(r => r.Code == "ALL_READER");
-        await users.SetGrantsAsync(alice.Id, [allReader.Id, editor.Id], []);
-        Check(!await redis.GetDatabase().KeyExistsAsync(stamps.SnapshotKey($"auth:{alice.Id}:{aliceCurrent.Principal.FindFirstValue("sst")}")),
-            "Sensitive change deletes the old versioned Redis snapshot");
-        Check(await snapshots.GetAsync(aliceCurrent.Principal) is null, "Role assignment revokes cached JWT immediately");
-        await SignInAlice();
-        Check((await aliceUsers.ListAsync()).Total == 4, "All scope allows all users for view permission");
-        await Reject(() => aliceUsers.UpdateAsync(bob.Id, "HR", false), "All-view scope does not leak into edit permission");
-        await Reject(() => aliceUsers.UpdateAsync(charlie.Id, "HR", true), "ABAC checks destination department on update");
-        await aliceUsers.UpdateAsync(charlie.Id, "IT", false);
-        Check(!(await users.GetAsync(charlie.Id)).User.IsEnabled, "Authorized in-scope write succeeds");
-        await users.UpdateAsync(charlie.Id, "IT", true);
-        await Reject(() => aliceUsers.UpdateAsync(alice.Id, "IT", false), "Self administration blocked");
+        var bobId = await app.Id("bob");
+        for (var i = 0; i < 5; i++) await Reject(() => admin.Auth.LoginAsync("bob", "wrong"), $"错误密码计数 {i + 1}");
+        await Reject(() => admin.Auth.LoginAsync("bob", TestApp.UserPassword), "五次失败后正确密码也暂时锁定");
+        await admin.Users.ResetPasswordAsync(bobId, TestApp.UserPassword);
+        using var bob = await app.Login("bob");
+        await Reject(() => bob.Users.ChangeOwnPasswordAsync("wrong", "Changed-Bob123!"), "修改本人密码必须验证旧密码");
+        await bob.Users.ChangeOwnPasswordAsync(TestApp.UserPassword, "Changed-Bob123!");
+        Check(await app.Snapshots.GetAsync(bob.Current.Principal) is null, "本人改密码允许且撤销旧会话");
 
-        await roles.SaveAsync(reader.Id, reader.Code, reader.Name, DataScope.SubjectAttributes, true, [Perm("user:view")]);
-        await users.SetGrantsAsync(alice.Id, [reader.Id], [new("DepartmentCode", "HR"), new("SceneCode", "SCENE_A")]);
-        await SignInAlice();
-        Check((await aliceUsers.ListAsync()).Items.Single().Id == bob.Id, "Subject attribute scope filters resource department");
-        await users.SetGrantsAsync(alice.Id, [reader.Id], []);
-        await SignInAlice();
-        Check((await aliceUsers.ListAsync()).Total == 0, "Missing subject attributes fail closed");
-        await users.SetGrantsAsync(alice.Id, [reader.Id], [new("DepartmentCode", "HR"), new("AccessUtcHours", "invalid")]);
-        await SignInAlice();
-        await Reject(async () => { await aliceUsers.ListAsync(); }, "Malformed environment rule fails closed");
-        await users.SetGrantsAsync(alice.Id, [reader.Id], [new("DepartmentCode", "HR"), new("AccessUtcHours", "0-24")]);
-        await SignInAlice();
-        Check((await aliceUsers.ListAsync()).Total == 1, "Server UTC environment rule applied");
+        var charlieId = await app.Id("charlie");
+        using var charlie = await app.Login("charlie");
+        await admin.Users.UpdateAsync(charlieId, false);
+        Check(await app.Snapshots.GetAsync(charlie.Current.Principal) is null, "禁用账号立即使安全戳失效");
+        await Reject(() => charlie.Auth.LoginAsync("charlie", TestApp.UserPassword), "禁用账号不能登录");
+        app.Client.DefaultRequestHeaders.Authorization = new("Bearer", charlie.Pair.AccessToken);
+        Check((await app.Client.GetAsync("/api/me")).StatusCode == HttpStatusCode.Unauthorized, "HTTP 拒绝撤销的安全戳");
+        await admin.Users.UpdateAsync(charlieId, true);
+        await charlie.Login("charlie", TestApp.UserPassword);
+        await admin.Users.DeleteAsync(charlieId);
+        await using (var db = await app.Factory.CreateDbContextAsync())
+            Check(!await db.Users.AnyAsync(u => u.Id == charlieId) && !await db.RefreshTokens.AnyAsync(t => t.UserId == charlieId), "删除账号级联清理令牌");
 
-        aliceTokens = await SignInAlice();
-        await roles.SaveAsync(reader.Id, reader.Code, reader.Name, DataScope.Self, true, [Perm("user:view")]);
-        Check(await snapshots.GetAsync(aliceCurrent.Principal) is null, "Role definition change revokes every assigned user");
-        Check(await auth.RefreshAsync(aliceTokens.RefreshToken) is null, "Role change revokes refresh tokens transactionally");
-        await SignInAlice();
-        Check((await aliceUsers.ListAsync()).Items.Single().Id == alice.Id, "Self scope restricts list to current user");
-
-        aliceTokens = await SignInAlice();
-        await users.UpdateAsync(alice.Id, "IT", false);
-        Check(await snapshots.GetAsync(aliceCurrent.Principal) is null, "Disabled account invalidates access token");
-        Check(await auth.RefreshAsync(aliceTokens.RefreshToken) is null, "Disabled account cannot refresh");
-        await Reject(() => auth.LoginAsync("alice", "TestingOnly-Alice123!"), "Disabled account cannot log in");
-        client.DefaultRequestHeaders.Authorization = new("Bearer", aliceTokens.AccessToken);
-        Check((await client.GetAsync("/api/me")).StatusCode == HttpStatusCode.Unauthorized, "REST rejects revoked stamp");
-        await users.UpdateAsync(alice.Id, "IT", true);
-
-        aliceTokens = await SignInAlice();
-        var rotated = await auth.RefreshAsync(aliceTokens.RefreshToken);
-        Check(rotated is not null && rotated.RefreshToken != aliceTokens.RefreshToken, "Refresh token rotates once");
-        await using (var db = await factory.CreateDbContextAsync())
-        {
-            Check(await db.RefreshTokens.AnyAsync(t => t.TokenHash == JwtTokenGenerator.Hash(rotated!.RefreshToken)) &&
-                !await db.RefreshTokens.AnyAsync(t => t.TokenHash == rotated!.RefreshToken), "Database only stores SHA256 refresh hashes");
-        }
-        Check(await auth.RefreshAsync(aliceTokens.RefreshToken) is null, "Replayed refresh rejected");
-        Check(await auth.RefreshAsync(rotated!.RefreshToken) is null && await snapshots.GetAsync(aliceCurrent.Principal) is null, "Replay revokes successor and access sessions");
-        aliceTokens = await SignInAlice();
-        var concurrent = await Task.WhenAll(auth.RefreshAsync(aliceTokens.RefreshToken), auth.RefreshAsync(aliceTokens.RefreshToken));
-        Check(concurrent.Count(x => x is not null) == 1, "Concurrent refresh admits at most one successor");
-        Check(await auth.RefreshAsync(concurrent.Single(x => x is not null)!.RefreshToken) is null, "Concurrent replay invalidates family");
-
-        aliceTokens = await SignInAlice();
-        await auth.LogoutAllAsync(aliceTokens.RefreshToken);
-        Check(await snapshots.GetAsync(aliceCurrent.Principal) is null && await auth.RefreshAsync(aliceTokens.RefreshToken) is null, "Logout revokes all access and refresh sessions");
-        aliceTokens = await SignInAlice();
-        await users.ResetPasswordAsync(alice.Id, "Changed-Alice123!");
-        Check(await snapshots.GetAsync(aliceCurrent.Principal) is null && await auth.RefreshAsync(aliceTokens.RefreshToken) is null, "Password reset revokes both token types");
-        await Reject(() => auth.LoginAsync("alice", "TestingOnly-Alice123!"), "Old password no longer works");
-        Check(await auth.LoginAsync("alice", "Changed-Alice123!") is not null, "New password works");
-
-        for (var i = 0; i < 5; i++) await Reject(() => auth.LoginAsync("bob", "wrong"), $"Failed login counter {i + 1}");
-        await Reject(() => auth.LoginAsync("bob", "TestingOnly-Bob123!"), "Five failures lock account temporarily");
-        var adminId = Guid.Parse(adminPrincipal.FindFirstValue("sub")!);
-        await Reject(() => users.DeleteAsync(adminId), "Superadmin/current user deletion blocked");
-        await Reject(() => users.UpdateAsync(adminId, "IT", false), "Current admin cannot disable itself");
-        await roles.DeleteAsync(reader.Id);
-        await users.DeleteAsync(charlie.Id);
-        Check((await users.ListAsync()).Total == 3, "Role and user deletion cascade cleanly");
-
-        // A stale read in flight must complete BEFORE invalidation, never refill after it.
-        var raceId = Guid.NewGuid();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var racingRead = stamps.GetAsync(raceId, async () => { entered.SetResult(); await release.Task; return "old"; });
-        await entered.Task;
-        var invalidation = stamps.RemoveAsync(raceId);
-        release.SetResult(); await Task.WhenAll(racingRead, invalidation);
-        Check(await stamps.GetAsync(raceId, () => Task.FromResult("new")) == "new", "Concurrent cache fill cannot undo invalidation");
-        var snapshotEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var snapshotRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var racingSnapshotKey = $"auth:{raceId}:old";
-        var racingSnapshot = stamps.GetSnapshotAsync(racingSnapshotKey, async () => {
-            snapshotEntered.SetResult(); await snapshotRelease.Task;
-            return fromRedis! with { Id = raceId, Stamp = "old" };
-        });
-        await snapshotEntered.Task;
-        var snapshotInvalidation = stamps.RemoveAsync(raceId, "old");
-        snapshotRelease.SetResult(); await Task.WhenAll(racingSnapshot, snapshotInvalidation);
-        Check(!await redis.GetDatabase().KeyExistsAsync(stamps.SnapshotKey(racingSnapshotKey)),
-            "Concurrent snapshot fill cannot restore a deleted old-version key");
-        var restarted = new RedisSecurityStampCache(redis, NullLogger<RedisSecurityStampCache>.Instance);
-        Check(await restarted.GetAsync(raceId, () => Task.FromResult("new-after-restart")) == "new-after-restart", "Application restart cannot reuse stale pre-crash stamps");
-        await stamps.RemoveAsync(raceId); await restarted.RemoveAsync(raceId);
-
-        // A real unavailable Redis endpoint exercises connection-failure fallback.
-        var offlineOptions = ConfigurationOptions.Parse("127.0.0.1:1,abortConnect=false,connectTimeout=100,asyncTimeout=100,connectRetry=0");
-        offlineOptions.BacklogPolicy = BacklogPolicy.FailFast;
-        using var offlineRedis = await ConnectionMultiplexer.ConnectAsync(offlineOptions);
-        var offline = new RedisSecurityStampCache(offlineRedis, NullLogger<RedisSecurityStampCache>.Instance);
-        var fallbackReads = 0;
-        Task<string> ReadLatest() { fallbackReads++; return Task.FromResult(fallbackReads == 1 ? "old" : "new"); }
-        await offline.GetAsync(raceId, ReadLatest);
-        await offline.RemoveAsync(raceId);
-        Check(await offline.GetAsync(raceId, ReadLatest) == "new" && offline.IsDegraded && fallbackReads == 2, "Redis outage always checks database, including after invalidation failure");
-        var fallbackSnapshotReads = 0;
-        Task<UserAuthSnapshot?> ReadSnapshot() { fallbackSnapshotReads++; return Task.FromResult(fromRedis); }
-        await offline.GetSnapshotAsync(racingSnapshotKey, ReadSnapshot);
-        await offline.GetSnapshotAsync(racingSnapshotKey, ReadSnapshot);
-        Check(fallbackSnapshotReads == 2, "Degraded snapshot reads always use SQLite loader, never a local cache");
-        Console.WriteLine($"PASS: {passed} integration assertions against real SQLite and ASP.NET Core TestServer.");
-        Console.WriteLine($"Test database: {testDirectory}");
-    }
-
-    private static void Check(bool condition, string name)
-    {
-        if (!condition) throw new Exception($"FAIL: {name}");
-        passed++; Console.WriteLine($"PASS {name}");
-    }
-    private static async Task Reject(Func<Task> action, string name)
-    {
-        try { await action(); }
-        catch (AppException) { Check(true, name); return; }
-        throw new Exception($"FAIL: {name} was allowed");
-    }
-
-    private sealed class QueryCounter : DbCommandInterceptor
-    {
-        private int reads;
-        public int Reads => Volatile.Read(ref reads);
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
-            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
-        {
-            Interlocked.Increment(ref reads);
-            return ValueTask.FromResult(result);
-        }
+        using var hours = await app.Login("hours_user");
+        await app.MutateHours(hours.Id, [TestApp.OutsideNow()]);
+        await Reject(() => hours.Auth.LoginAsync("hours_user", TestApp.UserPassword), "北京时间范围外禁止登录", "北京时间");
+        Check(await hours.Auth.RefreshAsync(hours.Pair.RefreshToken) is null, "北京时间范围外禁止刷新");
+        app.Client.DefaultRequestHeaders.Authorization = new("Bearer", hours.Pair.AccessToken);
+        Check((await app.Client.GetAsync("/api/me")).StatusCode == HttpStatusCode.Unauthorized, "已签发 JWT 在时间范围外也不能访问 HTTP");
+        await app.MutateHours(hours.Id, []);
+        await Reject(() => hours.Auth.LoginAsync("hours_user", TestApp.UserPassword), "缺失访问时间拒绝登录");
+        await app.MutateHours(hours.Id, [AccessHours.AllDay]);
+        await hours.Login("hours_user", TestApp.UserPassword);
+        Check(hours.Current.Principal.Identity!.IsAuthenticated, "恢复允许时间后可重新登录");
     }
 }
+

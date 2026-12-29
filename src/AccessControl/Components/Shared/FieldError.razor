@@ -1,0 +1,8 @@
+@if (!string.IsNullOrEmpty(Message))
+{
+    <small class="field-error" role="alert">@Message</small>
+}
+
+@code {
+    [Parameter] public string? Message { get; set; }
+}

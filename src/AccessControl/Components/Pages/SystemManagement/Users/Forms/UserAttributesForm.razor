@@ -1,0 +1,34 @@
+@inject AttributeManagementService Service
+
+<fieldset class="attribute-fields" disabled="@_busy">
+    <AttributeEditor Values="Detail.Attributes" Definitions="Definitions" IsSuperAdmin="Detail.User.IsSuperAdmin" Errors="_fields" @ref="_editor" />
+    <FormNotice Error="@_error" Message="@_message" />
+    <button type="button" class="primary" @onclick="Save" disabled="@_busy">保存属性</button>
+</fieldset>
+
+@code {
+    [Parameter, EditorRequired] public UserDetail Detail { get; set; } = null!;
+    [Parameter] public List<AttributeDefinitionRow> Definitions { get; set; } = [];
+    [Parameter] public EventCallback Saved { get; set; }
+    private AttributeEditor? _editor;
+    private readonly FieldErrors _fields = new();
+    private bool _busy;
+    private string? _error, _message;
+    private async Task Save()
+    {
+        if (_busy) return;
+        _fields.Clear(); _error = _message = null;
+        if (!_editor!.Validate()) return;
+        _busy = true;
+        try
+        {
+            await Service.SaveAsync(Detail.User.Id, _editor.Read());
+            _message = "属性已保存。";
+            await Saved.InvokeAsync();
+        }
+        catch (AppException ex) { if (!_editor.HasField(ex.Field) || !_fields.Capture(ex)) _error = ex.Message; }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException) { _error = "保存失败，请重新加载后重试。"; }
+        finally { _busy = false; }
+    }
+}
+
