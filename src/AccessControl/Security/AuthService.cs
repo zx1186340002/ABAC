@@ -35,6 +35,12 @@ public sealed class AuthService(IDbContextFactory<AuthDbContext> factory, IPassw
         user.FailedLoginCount = 0; user.LockoutEndUtc = null;
         if (verification == PasswordVerificationResult.SuccessRehashNeeded)
             user.PasswordHash = hasher.HashPassword(user, password);
+        // 密码正确后才提示时段，且在生成访问令牌、刷新令牌之前检查。
+        if (!await IsWithinAccessHoursAsync(db, user.Id))
+        {
+            await db.SaveChangesAsync();
+            throw new AppException("当前用户不在允许登录的时间段内（按北京时间判断），请在允许时段登录或联系管理员。");
+        }
         var raw = JwtTokenGenerator.NewRefreshToken();
         db.RefreshTokens.Add(NewRefresh(user, raw, Guid.NewGuid(), DateTime.UtcNow.AddDays(settings.RefreshTokenDays)));
         //生成唯一的刷新令牌
@@ -77,6 +83,7 @@ public sealed class AuthService(IDbContextFactory<AuthDbContext> factory, IPassw
             return null;
         }
         if (stored.IsRevoked || !stored.User.IsEnabled || stored.SecurityStamp != stored.User.SecurityStamp) return null;
+        if (!await IsWithinAccessHoursAsync(db, stored.UserId)) return null;
         //已经被销毁/用户不能使用/用户的安全码对不上
         var consumed = await db.RefreshTokens.Where(t => t.Id == stored.Id && !t.IsRevoked && t.ConsumedAtUtc == null)
             //正确的刷新令牌
@@ -108,6 +115,14 @@ public sealed class AuthService(IDbContextFactory<AuthDbContext> factory, IPassw
         await snapshots.RemoveAsync(token.UserId, oldStamp); invalidator.Publish(token.UserId);
     }
 
+    private static async Task<bool> IsWithinAccessHoursAsync(AuthDbContext db, Guid userId)
+    {
+        var hours = await db.UserAttributes.AsNoTracking()
+            .Where(a => a.UserId == userId && a.AttrKey == AccessHours.Key).Select(a => a.AttrValue).ToArrayAsync();
+        // 缺失或格式不正确时同样拒绝，超级管理员也必须满足访问时间。
+        return AccessHours.Allows(hours, DateTime.UtcNow);
+    }
+
     private static SysRefreshToken NewRefresh(SysUser user, string raw, Guid family, DateTime expiry) => new() {
         UserId = user.Id, TokenHash = JwtTokenGenerator.Hash(raw), SecurityStamp = user.SecurityStamp,
         FamilyId = family, ExpiresAtUtc = expiry
@@ -116,13 +131,13 @@ public sealed class AuthService(IDbContextFactory<AuthDbContext> factory, IPassw
     public static void ValidatePassword(string password)
     {
         if (password.Length is < 12 or > 128 || !password.Any(char.IsLetter) || !password.Any(char.IsDigit))
-            throw new AppException("密码须为 12～128 位，并包含字母和数字。");
+            throw new AppException("密码须为 12～128 位，并包含字母和数字。", "Password");
     }
 
     public static string ValidateUserName(string name)
     {
         name = name.Trim();
-        if (!Regex.IsMatch(name, @"\A[a-zA-Z0-9_.@-]{3,64}\z")) throw new AppException("用户名须为 3～64 位字母、数字或 _ . @ -。");
+        if (!Regex.IsMatch(name, @"\A[a-zA-Z0-9_.@-]{3,64}\z")) throw new AppException("用户名须为 3～64 位字母、数字或 _ . @ -。", "UserName");
         return name;
     }
 }

@@ -16,6 +16,7 @@ builder.Services
 var app = builder.Build();
 
 await DatabaseInitializer.InitializeAsync(app.Services, app.Configuration, app.Environment);
+await DemoDataInitializer.InitializeAsync(app.Services, app.Configuration, app.Environment);
 //数据库初始化  
 
 

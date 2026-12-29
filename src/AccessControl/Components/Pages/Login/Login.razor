@@ -1,0 +1,61 @@
+@page "/login"
+@layout LoginLayout
+@inject JwtAuthenticationStateProvider Auth
+@inject NavigationManager Navigation
+@inject IConfiguration Configuration
+
+<PageTitle>登录 · 智能物流管理系统</PageTitle>
+<section class="login-cover" aria-labelledby="login-title">
+    <div class="login-stack">
+        <div class="login-brand">
+            <div class="login-logos">
+                <img src="images/login_baoli.png" alt="保利中轻" />
+                <img src="images/login_changtai.png" alt="长泰 CHANT" />
+            </div>
+            <span>智能物流管理系统</span>
+        </div>
+        <div class="login-panel">
+            <h1 id="login-title">欢迎登录</h1>
+            <EditForm Model="_model" OnSubmit="LoginAsync" FormName="login" class="login-form">
+                <div class="login-field">
+                    <label for="login-username" class="login-label">用户名</label>
+                    <svg class="field-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Zm-8 9a8 8 0 0 1 16 0H4Z" /></svg>
+                    <InputText id="login-username" class="login-input" @bind-Value="_model.UserName" placeholder="请输入用户名" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" />
+                </div>
+                <div class="login-field password-field">
+                    <label for="login-password" class="login-label">密码</label>
+                    <svg class="field-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 10V7a5 5 0 0 1 10 0v3h3v12H4V10h3Zm2 0h6V7a3 3 0 0 0-6 0v3Z" /></svg>
+                    <InputText id="login-password" class="login-input" @bind-Value="_model.Password" type="@(_showPassword ? "text" : "password")" placeholder="请输入密码" autocomplete="current-password" maxlength="128" />
+                    <button type="button" class="password-toggle" aria-label="@(_showPassword ? "隐藏密码" : "显示密码")" aria-controls="login-password" aria-pressed="@(_showPassword ? "true" : "false")" @onclick="() => _showPassword = !_showPassword">
+                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" />@if (_showPassword) { <path d="m3 3 18 18" /> }</svg>
+                    </button>
+                </div>
+                @if (_error is not null) { <p class="login-error" role="alert">@_error</p> }
+                <button type="submit" class="login-submit" disabled="@_busy">@(_busy ? "登录中…" : "登录")</button>
+            </EditForm>
+        </div>
+        <details class="login-help">
+            <summary>首次登录说明</summary>
+            <p>首次启动的管理员密码见服务器 App_Data/@(Configuration.GetValue<bool>("Demo:Enabled") ? "bootstrap-demo-admin.txt" : "bootstrap-admin.txt")。</p>
+        </details>
+    </div>
+</section>
+
+@code {
+    [SupplyParameterFromQuery] public string? ReturnUrl { get; set; }
+    private readonly LoginModel _model = new();
+    private bool _showPassword;
+    private bool _busy; private string? _error;
+    private async Task LoginAsync()
+    {
+        if (_busy) return;
+        _busy = true; _error = null;
+        try { await Auth.LoginAsync(_model.UserName, _model.Password); 
+            Navigation.NavigateTo(ReturnUrl is not null && ReturnUrl.StartsWith('/')
+                && !ReturnUrl.StartsWith("//") && !ReturnUrl.Contains('\\') && !ReturnUrl.Any(char.IsControl) ? ReturnUrl : "/"); }
+        catch (AppException ex) { _error = ex.Message; }
+        catch (JSException) { _error = "无法保存会话，请使用 localhost 或 HTTPS 并允许浏览器存储。"; }
+        finally { _busy = false; _model.Password = ""; }
+    }
+    private sealed class LoginModel { public string UserName { get; set; } = ""; public string Password { get; set; } = ""; }
+}

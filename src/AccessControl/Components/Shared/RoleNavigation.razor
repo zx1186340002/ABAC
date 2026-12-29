@@ -1,0 +1,7 @@
+<div class="eyebrow">AUTHORIZATION</div><h1>角色与权限</h1>
+<p class="muted">定义角色的功能权限，并通过属性规则配置数据范围。</p>
+<nav class="toolbar" aria-label="角色与权限分区">
+    <AuthorizeView Policy="ADMIN:role:manage"><NavLink href="/roles" Match="NavLinkMatch.All">角色管理</NavLink></AuthorizeView>
+    <AuthorizeView Policy="PERM:attribute:manage"><NavLink href="/roles/attributes">属性与规则</NavLink></AuthorizeView>
+</nav>
+

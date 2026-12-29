@@ -1,0 +1,6 @@
+@inject NavigationManager Navigation
+<section class="card" role="status">
+    <h1>请登录后继续</h1>
+    <p>尚未登录，或当前会话已失效。账号或权限变更后需要重新登录。</p>
+    <a href="@($"/login?returnUrl={Uri.EscapeDataString(new Uri(Navigation.Uri).PathAndQuery)}")">前往登录</a>
+</section>

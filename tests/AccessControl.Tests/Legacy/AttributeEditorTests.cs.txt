@@ -1,0 +1,41 @@
+using System.Net;
+using System.Text.RegularExpressions;
+using AccessControl.Components;
+using AccessControl.Security;
+using AccessControl.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+internal static class AttributeEditorTests
+{
+    public static async Task RunAsync()
+    {
+        using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        async Task<string> Render(params AttributeInput[] values) => await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var root = await renderer.RenderComponentAsync<AttributeEditor>(ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(AttributeEditor.Values)] = values }));
+            return WebUtility.HtmlDecode(root.ToHtmlString());
+        });
+        static bool Disabled(string html, string label) => Regex.IsMatch(html, $"<button[^>]*disabled[^>]*>{Regex.Escape(label)}</button>");
+        var html = await Render();
+        Check(Disabled(html, "＋ 访问时段") && !Disabled(html, "＋ 允许部门"), "Initial required blank time row cannot be multiplied");
+        html = await Render(new(AccessHours.Key, AccessHours.AllDay), new("DepartmentCode", ""));
+        Check(!Disabled(html, "＋ 访问时段") && Disabled(html, "＋ 允许部门"), "Blank department prevents another blank row");
+        html = await Render(new(AccessHours.Key, "8-17"), new(AccessHours.Key, "08:00-17:00"));
+        Check(Disabled(html, "＋ 访问时段"), "Equivalent time values disable add button");
+        html = await Render(new(AccessHours.Key, AccessHours.AllDay), new("DepartmentCode", "IT"), new("DepartmentCode", " IT "));
+        Check(Disabled(html, "＋ 允许部门"), "Duplicate departments disable add button");
+        html = await Render([..Enumerable.Range(0, 8).Select(i => new AttributeInput(AccessHours.Key, $"{i}-{i + 1}")), ..Enumerable.Range(0, 20).Select(i => new AttributeInput("DepartmentCode", $"D{i}"))]);
+        Check(Disabled(html, "＋ 访问时段") && Disabled(html, "＋ 允许部门"), "Both add buttons stop at configured limits");
+        Console.WriteLine("PASS: 5 attribute-editor rendering assertions.");
+    }
+
+    private static void Check(bool condition, string name)
+    {
+        if (!condition) throw new Exception($"FAIL: {name}");
+        Console.WriteLine($"PASS {name}");
+    }
+}

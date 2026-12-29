@@ -1,0 +1,38 @@
+@inject RoleManagementService Roles
+@inject AttributeManagementService Attributes
+@inject UserManagementService Users
+
+<RolePicker Roles="_roles" Values="_selected" Disabled="@(_busy || !_ready)" @ref="_picker" />
+<FormNotice Error="@_error" Message="@_message" />
+<button type="button" class="primary" @onclick="Save" disabled="@(_busy || !_ready)">保存角色</button>
+
+@code {
+    [Parameter, EditorRequired] public UserDetail Detail { get; set; } = null!;
+    [Parameter] public EventCallback Saved { get; set; }
+    private List<RoleRow> _roles = [];
+    private HashSet<Guid> _selected = [];
+    private RolePicker? _picker;
+    private bool _busy, _ready;
+    private string? _error, _message;
+    protected override async Task OnInitializedAsync()
+    {
+        try { _selected = Detail.RoleIds.ToHashSet(); _roles = await Roles.ListAsync(); _ready = true; }
+        catch (AppException ex) { _error = ex.Message; }
+    }
+    private async Task Save()
+    {
+        if (_busy || !_ready) return;
+        _busy = true; _error = _message = null;
+        try
+        {
+            var attributes = await Attributes.GetAsync(Detail.User.Id);
+            await Users.SetGrantsAsync(Detail.User.Id, _picker!.Read(), attributes);
+            _message = "角色已保存。";
+            await Saved.InvokeAsync();
+        }
+        catch (AppException ex) { _error = ex.Message; }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException) { _error = "保存失败，请重新加载后重试。"; }
+        finally { _busy = false; }
+    }
+}
+

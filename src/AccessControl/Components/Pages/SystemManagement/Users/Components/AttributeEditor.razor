@@ -1,0 +1,49 @@
+<AccessHoursEditor Values="_hours" ReadOnly="ReadOnly" @ref="_hoursEditor" />
+<FieldError Message="@(Errors[AccessHours.Key])" />
+<p class="muted small">访问时间必须保留。其他属性从管理员定义的值中逐项选择；未分配时，仅相关操作或角色范围不通过。</p>
+@foreach (var group in _groups)
+{
+    <section class="attribute-group" @key="group.Code">
+        <h3>@group.Name</h3>
+        @if (IsSuperAdmin) { <p class="muted small">全部允许（超级管理员），新增选项自动包含。</p> }
+        <AttributeValueList Values="group.Values" Choices="group.Options" ReadOnly="@(ReadOnly || IsSuperAdmin)" @ref="group.Editor" />
+        <FieldError Message="@Errors[group.Code]" />
+    </section>
+}
+
+@code {
+    [Parameter] public AttributeInput[] Values { get; set; } = [];
+    [Parameter] public List<AttributeDefinitionRow> Definitions { get; set; } = [];
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public bool IsSuperAdmin { get; set; }
+    [Parameter] public FieldErrors Errors { get; set; } = new();
+    private AccessHoursEditor? _hoursEditor;
+    private string[] _hours = [];
+    private AttributeInput[]? _loaded;
+    private List<AttributeDefinitionRow>? _loadedDefinitions;
+    private bool _loadedSuper;
+    private List<Group> _groups = [];
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_loaded, Values) && ReferenceEquals(_loadedDefinitions, Definitions) && _loadedSuper == IsSuperAdmin) return;
+        _loaded = Values; _loadedDefinitions = Definitions; _loadedSuper = IsSuperAdmin;
+        _hours = Values.Where(a => a.Key == AccessHours.Key).Select(a => a.Value).ToArray();
+        _groups = Definitions.Select(d => new Group { Code = d.Code, Name = d.Name, Options = d.Options ?? [],
+            Values = IsSuperAdmin ? d.Options ?? [] : Values.Where(a => a.Key == d.Code).Select(a => a.Value).ToArray() }).ToList();
+    }
+    public bool Validate()
+    {
+        var valid = _hoursEditor!.Validate();
+        foreach (var group in _groups) if (group.Editor?.Validate() != true) valid = false;
+        return valid;
+    }
+    public AttributeInput[] Read() => [.._hoursEditor!.Read().Select(v => new AttributeInput(AccessHours.Key, v)),
+        .._groups.SelectMany(g => g.Editor!.Read().Select(v => new AttributeInput(g.Code, v)))];
+    public bool HasField(string? field) => field == AccessHours.Key || _groups.Any(g => g.Code == field);
+    private sealed class Group
+    {
+        public string Code { get; init; } = ""; public string Name { get; init; } = "";
+        public string[] Values { get; init; } = []; public string[] Options { get; init; } = [];
+        public AttributeValueList? Editor;
+    }
+}

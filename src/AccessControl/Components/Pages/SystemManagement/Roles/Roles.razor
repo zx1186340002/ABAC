@@ -1,0 +1,7 @@
+@page "/roles"
+@attribute [Authorize(Policy = "ADMIN:role:manage")]
+
+<PageTitle>角色与权限 · 权限管理中心</PageTitle>
+<RoleNavigation />
+<RoleManagement />
+

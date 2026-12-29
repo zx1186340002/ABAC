@@ -1,0 +1,39 @@
+<div class="check-grid">
+    @foreach (var role in Roles)
+    {
+        <label class="check" @key="role.Id">
+            <input type="checkbox" disabled="@Disabled" checked="@_selected.Contains(role.Id)"
+                   @onchange="e => Toggle(role.Id, e.Value is true)" />
+            @role.Name <small class="muted">(@ScopeName(role.DataScope))</small>
+        </label>
+    }
+</div>
+
+@code {
+    [Parameter] public List<RoleRow> Roles { get; set; } = [];
+    [Parameter] public HashSet<Guid> Values { get; set; } = [];
+    [Parameter] public bool Disabled { get; set; }
+    private HashSet<Guid>? _loaded;
+    private HashSet<Guid> _selected = [];
+
+    protected override void OnParametersSet()
+    {
+        // 切换编辑用户时加载选择；父组件的其他渲染不覆盖尚未保存的勾选。
+        if (ReferenceEquals(_loaded, Values)) return;
+        _loaded = Values;
+        _selected = Values.ToHashSet();
+    }
+
+    // 事件由本组件处理，不回调父组件，避免重绘整个用户编辑区。
+    private void Toggle(Guid id, bool selected)
+    {
+        if (Disabled) return;
+        if (selected) _selected.Add(id); else _selected.Remove(id);
+    }
+
+    public Guid[] Read() => _selected.ToArray();
+    private static string ScopeName(DataScope scope) => scope switch {
+        DataScope.All => "全部", DataScope.SubjectAttributes => "按主体属性",
+        DataScope.Self => "仅本人", _ => "旧范围已停用，请重新配置"
+    };
+}

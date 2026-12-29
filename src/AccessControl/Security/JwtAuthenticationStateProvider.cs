@@ -42,11 +42,13 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
     private readonly DotNetObjectReference<JwtAuthenticationStateProvider> reference;
     private DateTime lastChecked = DateTime.MinValue;
     private bool initialized;
+    private bool statePublished;
+    private string? sessionUserId;
 
     protected override TimeSpan RevalidationInterval => TimeSpan.FromMinutes(3);
     //认证状态运行复检循环时，两次复检尝试之间等待 3 分钟
     protected override async Task<bool> ValidateAuthenticationStateAsync(AuthenticationState state, CancellationToken cancellationToken)
-    => await snapshots.GetAsync(state.User) is not null;
+    => await IsSessionAllowedAsync(state.User);
     //执行你的身份检查逻辑，和上面的属性都由父类直接调用，返回True或者False  
     //上面两个就是定期检查时间和定期检查的属性 
 
@@ -104,13 +106,34 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
         if (current.Principal.FindFirstValue("sub") == id.ToString()) SetPrincipal(Anonymous);
     }
 
-
+    //这个地方就是给每个权限进行传值和更改的时候会通知每个@attribute [Authorize(Policy = )]
     private void SetPrincipal(ClaimsPrincipal principal)
     {
+        var previous = current.Principal;
+        // 同一个 JWT 每分钟都会重新验签；声明未变时不重复通知，避免重建页面及丢失表单。
+        if (statePublished && previous.Identity?.AuthenticationType == principal.Identity?.AuthenticationType
+            && previous.Claims.Select(c => (c.Type, c.Value)).SequenceEqual(principal.Claims.Select(c => (c.Type, c.Value)))) return;
+        statePublished = true;
+        if (principal.Identity?.IsAuthenticated == true) sessionUserId = principal.FindFirstValue("sub");
         current.Set(principal);
         SetAuthenticationState(Task.FromResult(new AuthenticationState(principal)));
+        /*当前的状态里面的属性有：
+         * AuthenticationState
+            └── User：ClaimsPrincipal
+                └── Identities：身份集合
+                    └── ClaimsIdentity
+                        ├── IsAuthenticated：true
+                        ├── Name："张三"
+                        └── Claims：声明集合
+                            ├── sub："用户的 GUID"
+                            ├── name："张三"
+                            ├── sst："当前安全戳"
+                            ├── exp："令牌到期时间的 Unix 秒数"
+                            └── 其他令牌声明……
+         
+         */
         /*设置 Provider 的认证状态并通知组件；
-         * 当前页面会重新判断授权，之后访问其他页面时，也会使用最新身份检查那个页面的授权要求。 */   
+         * 当前页面会重新判断授权，之后访问其他页面时，也会使用最新身份检查那个页面的授权要求。 */
     }
 
     //是当管理员修改用户状态后，正在登录的用户进行下线功能  
@@ -177,7 +200,7 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
                ├── Identity：便于访问主要身份
                └── Claims：便于枚举所有身份中的声明
             */
-            if (principal is not null && await snapshots.GetAsync(principal) is null)
+            if (principal is not null && !await IsSessionAllowedAsync(principal))
             {
                 await storage.DeleteAsync(StorageKey); 
                 SetPrincipal(Anonymous); 
@@ -186,9 +209,8 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
                 //如果权限不为空并且在Redis中出现和当前权限不匹配的错误情况，直接设置为登出状态  
             }
          
-            if (initialized && current.Principal.Identity?.IsAuthenticated == true && principal is not null &&
-                current.Principal.FindFirstValue("sub") != principal.FindFirstValue("sub"))
-                //初始化了并且当前用户已经登录了，但是当前内存中权限和浏览器中的权限不匹配
+            if (IsDifferentAccount(principal))
+                // 记录本电路绑定的账号；变成匿名后也不能在下一次同步时悄悄切换账号。
             {
                 SetPrincipal(Anonymous); return;
             }
@@ -205,7 +227,8 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
                 //浏览器存的就是Tokenpair
                 principal = await tokens.ValidateAsync(pair.AccessToken);
             }
-            if (principal is null || await snapshots.GetAsync(principal) is null) { SetPrincipal(Anonymous); initialized = true; return; }
+            if (principal is null || !await IsSessionAllowedAsync(principal)) { SetPrincipal(Anonymous); initialized = true; return; }
+            if (IsDifferentAccount(principal)) { SetPrincipal(Anonymous); return; }
             SetPrincipal(principal); initialized = true;
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException)
@@ -213,6 +236,16 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
             await storage.DeleteAsync(StorageKey); SetPrincipal(Anonymous); initialized = true;
         }
     }
+
+    // 已保存的 JWT 和自动刷新也不能绕过登录时段限制。
+    private async Task<bool> IsSessionAllowedAsync(ClaimsPrincipal principal)
+    {
+        var subject = await snapshots.GetAsync(principal);
+        return subject is not null && AccessHours.Allows(subject);
+    }
+
+    private bool IsDifferentAccount(ClaimsPrincipal? principal) => initialized && sessionUserId is not null
+        && principal is not null && sessionUserId != principal.FindFirstValue("sub");
 
     
     
@@ -238,7 +271,9 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
     {
         var pair = pendingLogin ?? throw new AppException("没有待保存的登录状态。");
         var principal = await tokens.ValidateAsync(pair.AccessToken);
-        if (principal is null || await snapshots.GetAsync(principal) is null) throw new AppException("登录已失效，请重试。");
+        if (principal is null) throw new AppException("登录已失效，请重试。");
+        var subject = await snapshots.GetAsync(principal) ?? throw new AppException("登录已失效，请重试。");
+        if (!AccessHours.Allows(subject)) throw new AppException("当前用户不在允许登录的时间段内（按北京时间判断），请在允许时段登录或联系管理员。");
         await storage.SetAsync(StorageKey, pair); SetPrincipal(principal); initialized = true;
     }
 
@@ -258,7 +293,7 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
         if (current.Principal.Identity?.IsAuthenticated != true || DateTime.UtcNow - lastChecked < TimeSpan.FromSeconds(30)) return;
                 lastChecked = DateTime.UtcNow;
         // 记录本次检查的时间
-        if (await snapshots.GetAsync(current.Principal) is null) SetPrincipal(Anonymous);
+        if (!await IsSessionAllowedAsync(current.Principal)) SetPrincipal(Anonymous);
         // 检查当前身份是否仍有效，失效了设置为匿名
     }
 

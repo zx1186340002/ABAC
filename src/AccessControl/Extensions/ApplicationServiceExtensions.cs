@@ -1,4 +1,4 @@
-﻿using AccessControl.Data;
+using AccessControl.Data;
 using AccessControl.Security;
 using AccessControl.Services;
 using Microsoft.AspNetCore.Identity;
@@ -40,6 +40,8 @@ public static class ApplicationServiceExtensions
         services.AddScoped<AuthService>();
         services.AddScoped<CurrentUserContext>();
         services.AddScoped<AppAuthorizer>();
+        services.AddScoped<AttributeRules>();
+        services.AddScoped<AttributeManagementService>();
         services.AddScoped<UserManagementService>();
         services.AddScoped<RoleManagementService>();
 

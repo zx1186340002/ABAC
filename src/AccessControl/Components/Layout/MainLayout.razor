@@ -8,15 +8,11 @@
         <div class="nav-label">工作空间</div>
         <nav>
             <NavLink href="/" Match="NavLinkMatch.All">概览</NavLink>
-            @*<AuthorizeView Policy="PERM:user:view">这个地方就有权限的要求了，要求当前Home里面的有这个权限*@
             <AuthorizeView Policy="PERM:user:view"><NavLink href="/users">用户管理</NavLink></AuthorizeView>
-
-            <AuthorizeView>
-                @*这个表示的就是成功授权后显示的*@
-                <Authorized Context="adminState">
-                @if (IsSuperAdmin) { <NavLink href="/roles">角色与权限</NavLink> }
-            </Authorized>
-        </AuthorizeView>
+            <AuthorizeView Policy="ADMIN:role:manage">
+                <Authorized><NavLink href="/roles">角色与权限</NavLink></Authorized>
+                <NotAuthorized><AuthorizeView Policy="PERM:attribute:manage" Context="attributeState"><NavLink href="/roles/attributes">角色与权限</NavLink></AuthorizeView></NotAuthorized>
+            </AuthorizeView>
 
         </nav>
     </aside>
@@ -27,9 +23,5 @@
 </div>
 
 @code {
-    [Inject] private CurrentUserContext Current { get; set; } = null!;
-    [Inject] private UserAuthSnapshotService Snapshots { get; set; } = null!;
-    private bool IsSuperAdmin;
-    protected override async Task OnParametersSetAsync() => IsSuperAdmin = (await Snapshots.GetAsync(Current.Principal))?.IsSuperAdmin == true;
     private async Task Logout() { await Auth.LogoutAsync(); Navigation.NavigateTo("/login"); }
 }

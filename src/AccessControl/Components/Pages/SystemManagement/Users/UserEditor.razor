@@ -1,0 +1,46 @@
+
+<AuthorizeView Policy="USER:edit-status" Resource="@Detail.User.Id">
+    <Authorized><UserStatusForm Detail="Detail" Saved="Saved" /></Authorized>
+    <NotAuthorized><p class="muted small">账号状态：@(Detail.User.IsEnabled ? "启用" : "停用")（只读）</p></NotAuthorized>
+</AuthorizeView>
+<AuthorizeView Policy="USER:reset-password" Resource="@Detail.User.Id">
+    <UserPasswordForm UserId="Detail.User.Id" />
+</AuthorizeView>
+<hr /><h3>用户属性</h3>
+<p class="muted small">属性定义在“角色与权限 → 属性与规则”维护。本人的属性和访问时间仅供查看。</p>
+<AuthorizeView Policy="USER:edit-attributes" Resource="@Detail.User.Id">
+    <Authorized><UserAttributesForm Detail="Detail" Definitions="Definitions" Saved="Saved" /></Authorized>
+    <NotAuthorized>
+        <AttributeEditor Values="Detail.Attributes" Definitions="Definitions" IsSuperAdmin="Detail.User.IsSuperAdmin" ReadOnly="true" />
+        <p class="muted small">当前仅可查看，修改需要对应权限和数据范围，且不能修改本人授权。</p>
+    </NotAuthorized>
+</AuthorizeView>
+<hr /><h3>角色分配</h3>
+<AuthorizeView Policy="USER:edit-grants" Resource="@Detail.User.Id">
+    <Authorized><UserRolesForm Detail="Detail" Saved="Saved" /></Authorized>
+    <NotAuthorized>
+        @foreach (var name in Detail.RoleNames) { <span class="tag">@name</span> }
+        @if (Detail.RoleNames.Length == 0) { <p class="muted small">未分配角色。</p> }
+        <p class="muted small">角色仅供查看；本人角色需由其他有权限的管理员修改。</p>
+    </NotAuthorized>
+</AuthorizeView>
+<AuthorizeView Policy="USER:delete" Resource="@Detail.User.Id">
+    <UserDeleteForm User="Detail.User" Deleted="Deleted" />
+</AuthorizeView>
+
+@code {
+    [Parameter, EditorRequired] public UserDetail Detail { get; set; } = null!;
+    [Parameter] public List<AttributeDefinitionRow> Definitions { get; set; } = [];
+    [Parameter] public EventCallback Saved { get; set; }
+    [Parameter] public EventCallback Deleted { get; set; }
+    private UserDetail? _loaded;
+    private List<AttributeDefinitionRow>? _definitions;
+    private bool _changed;
+    protected override void OnParametersSet()
+    {
+        _changed = !ReferenceEquals(_loaded, Detail) || !ReferenceEquals(_definitions, Definitions);
+        _loaded = Detail; _definitions = Definitions;
+    }
+    // 外层列表刷新不重复重建授权区域；身份级联通知仍直接到达 AuthorizeView。
+    protected override bool ShouldRender() => _changed;
+}

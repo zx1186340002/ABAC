@@ -1,37 +1,165 @@
 @page "/"
-@* 要求当前用户已登录 @attribute [Authorize(Policy = "PERM:user:view")]这个就表示了要具体的身份了 *@
-@attribute [Authorize]  
+@attribute [Authorize(Policy = "SESSION:valid")]
+@*访问当前 Blazor 页面时，用户必须通过名为 SESSION:valid 的授权策略检查。
+你使用 AuthorizeRouteView 组件
+    ↓
+Blazor 渲染这个组件，执行它已有的代码
+    ↓
+组件读取目标页面的 [Authorize] 标记
+    ↓
+组件取得当前用户和授权策略
+    ↓
+组件调用 AuthorizationService.AuthorizeAsync(...)
+
+| 参数 | 类型 | 从哪里取得 |
+|---|---|---|
+| `user` | `ClaimsPrincipal` | 当前认证状态的 `User` |
+| `Resource` | `object?` | 授权组件的一个属性，未设置时为 `null` |
+| `policy` | `AuthorizationPolicy` | 根据 `[Authorize]` 获取的策略，包含你的 `GetPolicyAsync` 创建的要求 |
+
+context.Succeed(requirement);只有到这里的才表示可以通过，所以本质上就是进入一个函数，这个函数就是把自己的JWT放入
+然后调用Redis去查找快照，然后再进行判断，最后调用context.Succeed(requirement);表示可以通过
+*@
 @inject CurrentUserContext Current
 @inject UserAuthSnapshotService Snapshots
 @inject UserManagementService Users
 @inject NavigationManager Navigation
 
 <PageTitle>概览 · 权限管理中心</PageTitle>
-<div class="eyebrow">ACCESS CONTROL</div><h1>你好，@Current.Principal.Identity?.Name</h1>
-<p class="muted">在一个地方管理账号、角色与数据访问范围。</p>
-<div class="stats"><div class="card"><span>认证方式</span><strong>JWT</strong><small>安全戳实时核验</small></div><div class="card"><span>授权模型</span><strong>RBAC + ABAC</strong><small>功能权限与数据范围</small></div><div class="card"><span>当前部门</span><strong>@(_subject?.DepartmentCode is { Length: > 0 } dept ? dept : "未分配")</strong><small>@(_subject?.IsSuperAdmin == true ? "超级管理员" : "标准账号")</small></div></div>
-<div class="two-column"><section class="card"><h2>我的访问权限</h2>
-    @if (_subject?.IsSuperAdmin == true) { <p>超级管理员拥有所有功能及数据范围。</p> }
-    else if (_subject is not null) { @foreach (var role in _subject.Roles) { <p><span class="badge">@role.Code</span> @role.Scope</p> } @foreach (var p in _subject.Roles.SelectMany(r => r.Permissions).Distinct()) { <span class="tag">@p</span> } }
-    <hr /><h3>主体属性</h3>
-    @if (_subject is not null) { @foreach (var a in _subject.Attributes) { <p><code>@a.Key</code> = @string.Join(", ", a.Value)</p> } }
-    <p class="muted small">角色和主体属性由管理员统一维护。</p>
-</section><section class="card"><h2>修改我的密码</h2><p class="muted">保存后，你的所有会话将退出。</p>
-    <label>原密码<input type="password" @bind="_old" autocomplete="current-password" maxlength="128" /></label>
-    <label>新密码<input type="password" @bind="_new" autocomplete="new-password" maxlength="128" /></label>
-    <p class="muted small">12～128 位，包含字母和数字。</p>
-    @if (_error is not null) { <p class="error" role="alert">@_error</p> }
-    <button class="primary" @onclick="ChangePassword" disabled="@_busy">更新密码</button>
-</section></div>
+<section class="welcome">
+    <div>
+        <div class="eyebrow">我的工作台</div><h1>你好，@Current.Principal.Identity?.Name</h1>
+        <p>从这里开始，管理账号与团队的访问权限。</p>
+    </div>
+    <span class="account-badge">@(_subject?.IsSuperAdmin == true ? "超级管理员" : "标准账号")</span>
+</section>
+@if (_loadError is not null)
+{
+    <p class="notice error" role="alert">@_loadError</p>
+}
+<div class="overview-stats">
+    <section class="card"><span class="muted small">我的角色</span><strong>@_roleNames.Length <small>个</small></strong><small class="muted">已启用并分配给你的角色</small></section>
+    <section class="card"><span class="muted small">访问时段 · 北京时间</span><strong class="hours">@Hours</strong><small class="muted">以北京时间（UTC+8）为准</small></section>
+    @foreach (var item in _attributes)
+    {
+        <section class="card" @key="item.Code">
+            <span class="muted small">@item.Name</span>
+            @if (_subject?.IsSuperAdmin == true)
+            {
+                <strong class="hours">全部允许</strong>
+            }
+            <div class="attribute-values">
+                @foreach (var value in item.Values)
+                {
+                    <span class="tag">@value</span>
+                }
+                @if (item.Values.Length == 0)
+                {
+                    <span class="muted">未分配</span>
+                }
+            </div>
+            <small class="muted">@(_subject?.IsSuperAdmin == true ? "新增选项自动包含" : "由管理员分配的属性值")</small>
+        </section>
+    }
+</div>
+<div class="overview-columns">
+    <div class="overview-stack">
+        <section class="card">
+            <h2>常用入口</h2>
+            <div class="shortcuts">
+            <AuthorizeView Policy="PERM:user:view">
+                    @*和attribute上面的同理*@
+                <a class="shortcut" href="/users">
+                    <span class="shortcut-icon" aria-hidden="true">人</span>
+                    <span>
+                        <strong>用户管理</strong>
+                        <small>查看用户，维护账号资料</small>
+                    </span>
+                    <span aria-hidden="true">→</span>
+                </a>
+            </AuthorizeView>
+            <AuthorizeView Policy="PERM:attribute:manage">
+                <a class="shortcut" href="/roles/attributes">
+                    <span class="shortcut-icon" aria-hidden="true">规</span>
+                    <span>
+                        <strong>属性与规则</strong>
+                        <small>定义属性，配置访问条件</small>
+                    </span>
+                    <span aria-hidden="true">→</span>
+                </a>
+            </AuthorizeView>
+            <AuthorizeView Policy="ADMIN:role:manage">
+                <a class="shortcut" href="/roles">
+                    <span class="shortcut-icon" aria-hidden="true">角</span>
+                    <span><strong>角色与权限</strong><small>维护角色名称与功能范围</small></span>
+                    <span aria-hidden="true">→</span>
+                </a>
+            </AuthorizeView>
+        </div><p class="muted small entry-help">入口按当前权限与访问时段显示，访问范围由管理员配置。</p>
+    </section>
+    <section class="card">
+        <h2>我的账号</h2><h3>已分配角色</h3>
+        @foreach (var name in _roleNames)
+        {
+            <span class="tag">@name</span>
+        }
+        @if (_roleNames.Length == 0)
+        {
+            <p class="muted small">@(_subject?.IsSuperAdmin == true ? "超级管理员无需分配角色即可使用管理功能。" : "暂未分配启用的角色。")</p>
+        }
+        <p class="muted small entry-help">各项属性在上方独立展示，可选值由管理员统一维护。</p>
+    </section>
+</div>
+<section class="card password-card">
+    <span class="eyebrow">账号安全</span><h2>修改我的密码</h2><p class="muted small">更新后，所有已登录会话将退出，请使用新密码登录。</p>
+    <fieldset class="attribute-fields" disabled="@_busy">
+        <label>原密码<input type="password" @bind="_old" @bind:event="oninput" @bind:after='() => _fields.Clear("OldPassword")' autocomplete="current-password" maxlength="128" aria-invalid='@_fields.Invalid("OldPassword")' /><FieldError Message='@_fields["OldPassword"]' /></label>
+        <label>新密码<input type="password" @bind="_new" @bind:event="oninput" @bind:after='() => _fields.Clear("Password")' autocomplete="new-password" maxlength="128" aria-invalid='@_fields.Invalid("Password")' /><FieldError Message='@_fields["Password"]' /></label>
+        <p class="muted small">12～128 位，包含字母和数字。</p>
+        @if (_error is not null)
+        {
+            <p class="notice error" role="alert">@_error</p>
+        }
+        <button class="primary full" @onclick="ChangePassword" disabled="@_busy">@(_busy ? "正在更新…" : "更新密码")</button>
+    </fieldset>
+</section>
+</div>
 
 @code {
-    private UserAuthSnapshot? _subject; private string _old = "", _new = ""; private string? _error; private bool _busy;
-    protected override async Task OnInitializedAsync() => _subject = await Snapshots.GetAsync(Current.Principal);
+    private UserAuthSnapshot? _subject;
+    private string[] _roleNames = [];
+    private OwnAttributeRow[] _attributes = [];
+    private string _old = "", _new = "";
+    private string? _error, _loadError;
+    private bool _busy;
+    private readonly FieldErrors _fields = new();
+    private string Hours => _subject?.Attributes.TryGetValue(AccessHours.Key, out var hours) == true
+        ? string.Join(" / ", hours.Order().Select(AccessHours.Normalize)) : "未配置";
+
+
+  //在当前的cirtical中保存用户的属性、角色等信息
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _subject = await Snapshots.GetAsync(Current.Principal);
+            //直接访问Redis获取快照里面的用户属性
+            _roleNames = await Users.OwnRoleNamesAsync();
+            
+            _attributes = await Users.OwnAttributesAsync();
+        }
+        catch (AppException ex) { _loadError = ex.Message; }
+    }
+
+
     private async Task ChangePassword()
     {
-        _busy = true;
-        try { await Users.ChangeOwnPasswordAsync(_old, _new); Navigation.NavigateTo("/login"); }
-        catch (AppException ex) { _error = ex.Message; }
-        finally { _old = _new = ""; _busy = false; }
+        if (_busy) return;
+        _busy = true; _error = null; _fields.Clear();
+        try { await Users.ChangeOwnPasswordAsync(_old, _new); _old = _new = "";
+        Navigation.NavigateTo("/login");//自动跳转
+        }
+        catch (AppException ex) { if (!_fields.Capture(ex)) _error = ex.Message; }
+        finally { _busy = false; }
     }
 }

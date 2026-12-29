@@ -1,0 +1,9 @@
+@page "/roles/attributes"
+@page "/attributes"
+@attribute [Authorize(Policy = "PERM:attribute:manage")]
+
+<PageTitle>属性与规则 · 权限管理中心</PageTitle>
+<RoleNavigation />
+<AttributeManagement />
+@*属性于权限管理*@
+

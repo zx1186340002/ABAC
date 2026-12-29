@@ -1,0 +1,164 @@
+@inject UserManagementService Service
+@inject IJSRuntime JS
+
+<div class="page-heading">
+    <p class="muted">维护账号状态，并为用户分配角色和主体属性。</p>
+    <AuthorizeView Policy="ADMIN:user:create">
+        <button type="button" class="primary" @onclick="NewUser" disabled="@_busy">＋ 创建用户</button>
+    </AuthorizeView>
+</div>
+<section class="card">
+    <div class="toolbar">
+        <input aria-label="搜索用户名" placeholder="搜索用户名…" @bind="_search" />
+        <button type="button" @onclick="Search" disabled="@_busy">搜索</button>
+        <span class="muted">共 @_page.Total 位用户</span>
+    </div>
+
+    <div class="table-wrap">
+        <table>
+            <thead><tr><th>用户名</th><th>状态</th><th>账号类型</th><th>操作</th></tr></thead>
+            <tbody>
+                @foreach (var user in _page.Items)
+                {
+                    <tr>
+                        <td><strong>@user.UserName</strong></td>
+                        <td>
+                            <span class="badge @(user.IsEnabled ? "enabled" : "disabled")">@(user.IsEnabled ? "启用" : "停用")</span>
+                        </td>
+                        <td>@(user.IsSuperAdmin ? "超级管理员" : "标准用户")</td>
+                        <td>
+                            <button type="button" class="quiet" disabled="@_busy" @onclick="() => Edit(user.Id)">查看 / 编辑</button>
+                        </td>
+                    </tr>
+                }
+                @if (_page.Items.Count == 0)
+                {
+                    <tr><td colspan="4" class="empty">当前数据范围内没有匹配的用户。</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    <div class="pagination"><button type="button" @onclick="Previous" disabled="@(_pageNumber <= 1 || _busy)">上一页</button><span>第 @_pageNumber 页</span><button type="button" @onclick="Next" disabled="@(_pageNumber * 10 >= _page.Total || _busy)">下一页</button></div>
+</section>
+<FormNotice Operation="@_operation" Error="@_error" Message="@_message" />
+@if (_editing)
+{
+    <section class="card editor" @ref="_editorElement">
+        <div class="page-heading"><h2>@(_id is null ? "创建用户" : $"用户：{_name}")</h2><button type="button" class="quiet" @onclick="Close" disabled="@_busy">关闭</button></div>
+        <fieldset class="attribute-fields" disabled="@_busy">
+            @if (_id is null)
+            {
+                <div class="form-grid">
+                    <label>用户名<input @bind="_name" @bind:event="oninput" @bind:after='() => CheckField("UserName", true)' @onblur='() => CheckField("UserName")' maxlength="64" aria-invalid='@_fields.Invalid("UserName")' /><FieldError Message='@_fields["UserName"]' /></label>
+                    <label>初始密码<input type="password" @bind="_password" @bind:event="oninput" @bind:after='() => CheckField("Password", true)' @onblur='() => CheckField("Password")' autocomplete="new-password" maxlength="128" aria-invalid='@_fields.Invalid("Password")' /><FieldError Message='@_fields["Password"]' /></label>
+                </div>
+                <AccessHoursEditor Values="_createHours" @ref="_createHoursEditor" />
+                @*时间修改的组件*@
+                <FieldError Message="@_fields[AccessHours.Key]" />
+                @*提示里面时间错误*@
+                <div class="create-account-actions">
+                    <FormNotice When="create" Operation="@_operation" Error="@_error" Message="@_message" />
+                    @*提示里面时间错误*@
+                    <button type="button" class="primary" @onclick="Create" disabled="@_busy">创建账号</button>
+                </div>
+            }
+            else
+            {
+                <UserAuditView Audit="_audit" />
+                <UserEditor @key="_detail" Detail="@(_detail!)" Definitions="_definitions" Saved="AfterSave" Deleted="AfterDelete" />
+            }
+        </fieldset>
+    </section>
+}
+
+@code {
+    private UserPage _page = new([], 0); private int _pageNumber = 1; private string _search = "";
+    private bool _busy, _editing;
+    private Guid? _id;
+    private UserDetail? _detail;
+    private string _name = "", _password = "", _operation = "";
+    private string[] _createHours = [AccessHours.AllDay];
+    private AccessHoursEditor? _createHoursEditor;
+    private readonly FieldErrors _fields = new();
+    private ElementReference _editorElement;
+    private bool _focusInvalid;
+    private UserAudit? _audit;
+    private List<AttributeDefinitionRow> _definitions = [];
+    private string? _error, _message;
+
+
+    protected override async Task OnInitializedAsync() => await Run(async () =>
+    {
+        _definitions = await Service.AttributeDefinitionsAsync();
+        await Load();
+    });
+    private async Task Load() => _page = await Service.ListAsync(_search, _pageNumber);
+
+    private Task Search() => Run(async () => { _pageNumber = 1; await Load(); });
+    //同理，上面的
+
+    private Task Previous() => Run(async () => { _pageNumber--; await Load(); });
+    private Task Next() => Run(async () => { _pageNumber++; await Load(); });
+    private void NewUser() { if (_busy) return; _editing = true; _id = null; _name = _password = ""; _createHours = [AccessHours.AllDay]; _error = _message = null; _fields.Clear(); _operation = ""; }
+    private void Close() { _editing = false; _password = ""; _fields.Clear(); _error = null; _operation = ""; }
+   
+    private Task Edit(Guid id) => Run(async () =>
+    {
+        var detail = await Service.GetAsync(id);
+        // Service.GetAsync 关键步骤
+        _id = id;
+        _name = detail.User.UserName;
+        _detail = detail;
+        _audit = detail.Audit;
+        _password = ""; _editing = true;
+    });
+
+
+    private Task Create() => Run(async () =>
+    {
+        var valid = ValidateFields("UserName", "Password");
+        if (!_createHoursEditor!.Validate()) { _focusInvalid = true; valid = false; }
+        if (!valid) return;
+        await Service.CreateAsync(_name, _password, accessHours: _createHoursEditor.Read()); Close(); _message = "用户已创建，请继续分配角色。"; await Load();
+    }, "create");
+    private async Task AfterSave()
+    {
+        try { _audit = (await Service.GetAsync(_id!.Value)).Audit; }
+        catch (AppException) { Close(); }
+        await Load();
+    }
+    private async Task AfterDelete() { Close(); _message = "用户已删除。"; await Load(); }
+    private void CheckField(string field, bool onlyIfInvalid = false) => _fields.Check(field, () =>
+    {
+        switch (field)
+        {
+            case "UserName": AuthService.ValidateUserName(_name); break;
+            case "Password": AuthService.ValidatePassword(_password); break;
+        }
+    }, onlyIfInvalid);
+    private bool ValidateFields(params string[] fields)
+    {
+        foreach (var field in fields) CheckField(field);
+        _focusInvalid = _fields.Any;
+        return !_fields.Any;
+    }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusInvalid) return;
+        _focusInvalid = false;
+        try { await JS.InvokeVoidAsync("authSession.focusInvalid", _editorElement); }
+        catch (JSDisconnectedException) { }
+    }
+    private async Task Run(Func<Task> action, string operation = "")
+    {
+        if (_busy) return; _busy = true; _error = _message = null; _fields.Clear(); _operation = operation;
+        try { await action(); }
+        catch (AppException ex)
+        {
+            if ((ex.Field is "UserName" or "Password" or AccessHours.Key) && _fields.Capture(ex)) _focusInvalid = true;
+            else _error = ex.Message;
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException) { _error = "保存失败，数据可能已被其他管理员修改，请刷新重试。"; }
+        finally { _busy = false; }
+    }
+}
