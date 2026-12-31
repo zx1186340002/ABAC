@@ -46,10 +46,6 @@ public sealed record UserAuthSnapshot(Guid Id,
     string Stamp,
     bool IsSuperAdmin,
     string DepartmentCode,
-<<<<<<< HEAD
-    RoleSnapshot[] Roles,
-    FrozenDictionary<string, FrozenSet<string>> Attributes //高性能只读不可变字典类型
-=======
     RoleSnapshot[] Roles,  //这个是角色快照，不是用户快照
     FrozenDictionary<string, FrozenSet<string>> Attributes //一个属性键，对应一组不重复的字符串值
     /*
@@ -59,7 +55,6 @@ public sealed record UserAuthSnapshot(Guid Id,
     ├─ "某个部门属性键" → ["研发部", "生产部"]
     └─ "某个区域属性键" → ["华东"]
      */
->>>>>>> Harry
     )
 {
     public bool HasPermission(string code) => IsSuperAdmin || Roles.Any(r => r.Permissions.Contains(code));

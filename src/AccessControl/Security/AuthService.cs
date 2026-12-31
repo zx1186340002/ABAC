@@ -67,12 +67,8 @@ public sealed class AuthService(IDbContextFactory<AuthDbContext> factory, IPassw
             return null;
         }
         if (stored.IsRevoked || !stored.User.IsEnabled || stored.SecurityStamp != stored.User.SecurityStamp) return null;
-<<<<<<< HEAD
-        // Conditional update is also a durable single-use check, not just an in-memory lock.
-=======
         if (!await IsWithinAccessHoursAsync(db, stored.UserId)) return null;
         //已经被销毁/用户不能使用/用户的安全码对不上
->>>>>>> Harry
         var consumed = await db.RefreshTokens.Where(t => t.Id == stored.Id && !t.IsRevoked && t.ConsumedAtUtc == null)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.ConsumedAtUtc, DateTime.UtcNow).SetProperty(t => t.IsRevoked, true));
         if (consumed != 1) return null;

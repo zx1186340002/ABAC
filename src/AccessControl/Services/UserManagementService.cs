@@ -9,9 +9,6 @@ public sealed record UserRow(Guid Id, string UserName, string DepartmentCode, bo
 
 
 public sealed record UserPage(List<UserRow> Items, int Total);
-<<<<<<< HEAD
-public sealed record UserDetail(UserRow User, Guid[] RoleIds, AttributeInput[] Attributes);
-=======
 
 
 public sealed record UserAudit(Guid? CreatedByUserId, string? CreatedByUserName, DateTime? CreatedAtUtc,
@@ -23,7 +20,6 @@ public sealed record UserAudit(Guid? CreatedByUserId, string? CreatedByUserName,
 public sealed record UserDetail(UserRow User, Guid[] RoleIds, AttributeInput[] Attributes, UserAudit Audit, string[] RoleNames);
 //拥有用户+角色+属性的混合变量  
 
->>>>>>> Harry
 public sealed record AttributeInput(string Key, string Value);
 
 
@@ -68,14 +64,6 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
     {
         var subject = await authorizer.RequireAsync("user:view");
         await using var db = await factory.CreateDbContextAsync();
-<<<<<<< HEAD
-        var query = db.Users.AsNoTracking().Where(UserDataScope.Filter(subject, "user:view"));
-        if (!string.IsNullOrWhiteSpace(search)) query = query.Where(u => u.UserName.Contains(search));
-        pageSize = Math.Clamp(pageSize, 1, 100); page = Math.Clamp(page, 1, 100000);
-        var total = await query.CountAsync();
-        var rows = await query.OrderBy(u => u.UserName).Skip((page - 1) * pageSize).Take(pageSize)
-            .Select(u => new UserRow(u.Id, u.UserName, u.DepartmentCode, u.IsEnabled, u.IsSuperAdmin)).ToListAsync();
-=======
         var query = db.Users.AsNoTracking().Where(await rules.DataScopeAsync(subject, "user:view"));
         /*
          * query是一个查询对象
@@ -93,7 +81,6 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
         var rows = await query.OrderBy(u => u.UserName).Skip((page - 1) * pageSize).Take(pageSize)
             .Select(u => new UserRow(u.Id, u.UserName, "", u.IsEnabled, u.IsSuperAdmin)).ToListAsync();
         //ToListAsync()表示已经被执行了
->>>>>>> Harry
         return new(rows, total);
     }
 
@@ -101,15 +88,11 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
     {
         await authorizer.RequireAsync("user:view");
         await using var db = await factory.CreateDbContextAsync();
-<<<<<<< HEAD
-        var user = await db.Users.AsNoTracking().Include(u => u.UserRoles).Include(u => u.Attributes).AsSingleQuery().SingleOrDefaultAsync(u => u.Id == id)
-=======
         var user = await db.Users.AsNoTracking()
             .Include(u => u.UserRoles).ThenInclude(r => r.Role) //关联用户角色
             .Include(u => u.Attributes)//关联用户属性
             .AsSingleQuery()//使用一条 SQL 查询加载这些数据
             .SingleOrDefaultAsync(u => u.Id == id) //执行查询，查找 ID 等于 id 的用户
->>>>>>> Harry
             ?? throw new AppException("用户不存在。");
         await authorizer.RequireResourceAsync("user:view", user);
         return new(new(user.Id, user.UserName, "", user.IsEnabled, user.IsSuperAdmin),
@@ -122,13 +105,9 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
         name = AuthService.ValidateUserName(name); AuthService.ValidatePassword(password);
         if (!string.IsNullOrWhiteSpace(department)) throw new AppException("固定部门资料已停用，请在用户属性中分配部门。");
         using var lease = await gate.EnterAsync();
-<<<<<<< HEAD
-        await authorizer.RequireSuperAdminAsync("user:create");
-=======
         //当程序离开 lease 所在的作用域时，编译器会保证调用 lease.Dispose()。
         var subject = await authorizer.RequireSuperAdminAsync("user:create");
         //检查用户是否有用户创造权限
->>>>>>> Harry
         await using var db = await factory.CreateDbContextAsync();
         var normalized = name.ToUpperInvariant();
         if (await db.Users.AnyAsync(u => u.NormalizedUserName == normalized)) throw new AppException("用户名已存在。", "UserName");
@@ -139,13 +118,9 @@ public sealed class UserManagementService(IDbContextFactory<AuthDbContext> facto
         await AttributeManagementService.ValidateAsync(db, user.Attributes.Select(a => new AttributeInput(a.AttrKey, a.AttrValue)).ToArray());
         await authorizer.RequireResourceAsync("user:create", user);
         user.PasswordHash = hasher.HashPassword(user, password);
-<<<<<<< HEAD
-        db.Users.Add(user); await db.SaveChangesAsync();
-=======
         user.RecordCreated(subject.Id, subject.UserName);
         db.Users.Add(user);
         await db.SaveChangesAsync();
->>>>>>> Harry
     }
 
     // 状态编辑不提交旧部门值，避免覆盖既有资料或影响旧规则。

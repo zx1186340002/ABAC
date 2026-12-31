@@ -81,8 +81,6 @@ public sealed class PermissionPolicyProvider(IOptions<AuthorizationOptions> opti
         */
 }
 
-<<<<<<< HEAD
-=======
 
 
 //检查会话和访问时段，这个地方通过AuthorizationHandler<SessionRequirement>
@@ -148,7 +146,6 @@ public sealed class UserActionHandler(UserAuthSnapshotService snapshots, IDbCont
 
 //返回PermissionRequirement类型，所以也是直接调用这个Handle的  
 //参数 context 是框架创建的本次授权上下文，requirement 就是你添加到策略中的那个要求对象
->>>>>>> Harry
 public sealed class PermissionHandler(UserAuthSnapshotService snapshots) : AuthorizationHandler<PermissionRequirement>
 {
     protected override async Task HandleRequirementAsync(AuthorizationHandlerContext context, PermissionRequirement requirement)
@@ -166,25 +163,13 @@ public sealed record UserResourceRequirement(string Permission) : IAuthorization
 // Query and write checks use the SAME expression to avoid inconsistent ABAC decisions.
 public static class UserDataScope
 {
-<<<<<<< HEAD
-=======
     // 基础范围；可配置属性范围由 AttributeRules.DataScopeAsync 合并。
->>>>>>> Harry
     public static Expression<Func<SysUser, bool>> Filter(UserAuthSnapshot subject, string permission)
     {
         var scopes = subject.Roles.Where(r => r.Permissions.Contains(permission)).Select(r => r.Scope).ToArray();
         var all = subject.IsSuperAdmin || scopes.Contains(DataScope.All);
-<<<<<<< HEAD
-        var department = scopes.Contains(DataScope.Department) && subject.DepartmentCode.Length > 0;
-        var self = scopes.Contains(DataScope.Self);
-        var departments = scopes.Contains(DataScope.SubjectAttributes) && subject.Attributes.TryGetValue("DepartmentCode", out var allowed)
-            ? allowed.ToArray() : [];
-        return user => all || (department && user.DepartmentCode == subject.DepartmentCode)
-            || (self && user.Id == subject.Id) || departments.Contains(user.DepartmentCode);
-=======
         var self = scopes.Contains(DataScope.Self);
         return user => all || (self && user.Id == subject.Id);
->>>>>>> Harry
     }
 }
 
@@ -194,26 +179,9 @@ public sealed class UserResourceHandler(UserAuthSnapshotService snapshots, Attri
     {
         var subject = await snapshots.GetAsync(context.User);
         if (subject?.HasPermission(requirement.Permission) != true) return;
-<<<<<<< HEAD
-        // Optional environment rule, evaluated using SERVER UTC. Missing attribute means unrestricted.
-        // Invalid configured values fail closed. End is exclusive; overnight intervals are supported.
-        if (subject.Attributes.TryGetValue("AccessUtcHours", out var hours))
-        {
-            var hour = DateTime.UtcNow.Hour;
-            var allowed = hours.Any(value => {
-                var parts = value.Split('-');
-                return parts.Length == 2 && int.TryParse(parts[0], out var start) && int.TryParse(parts[1], out var end)
-                    && start is >= 0 and <= 23 && end is >= 1 and <= 24 && start != end
-                    && (start < end ? hour >= start && hour < end : hour >= start || hour < end);
-            });
-            if (!allowed && !subject.IsSuperAdmin) return;
-        }
-        if (UserDataScope.Filter(subject, requirement.Permission).Compile()(resource)) context.Succeed(requirement);
-=======
         //如果当前操作者的权限快照为空，或者没有本次操作的权限，就结束当前处理方法
         if (!AccessHours.Allows(subject)) return;
         if ((await rules.DataScopeAsync(subject, requirement.Permission)).Compile()(resource)) context.Succeed(requirement);
->>>>>>> Harry
     }
 }
 
@@ -247,18 +215,4 @@ public sealed class AppAuthorizer(CurrentUserContext current, UserAuthSnapshotSe
         return subject;
     }
 
-<<<<<<< HEAD
-    private static bool EnvironmentAllowed(UserAuthSnapshot subject)
-    {
-        if (subject.IsSuperAdmin || !subject.Attributes.TryGetValue("AccessUtcHours", out var hours)) return true;
-        var hour = DateTime.UtcNow.Hour;
-        return hours.Any(value => {
-            var parts = value.Split('-');
-            return parts.Length == 2 && int.TryParse(parts[0], out var start) && int.TryParse(parts[1], out var end)
-                && start is >= 0 and <= 23 && end is >= 1 and <= 24 && start != end
-                && (start < end ? hour >= start && hour < end : hour >= start || hour < end);
-        });
-    }
-=======
->>>>>>> Harry
 }

@@ -115,25 +115,6 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
         if (principal.Identity?.IsAuthenticated == true) sessionUserId = principal.FindFirstValue("sub");
         current.Set(principal);
         SetAuthenticationState(Task.FromResult(new AuthenticationState(principal)));
-<<<<<<< HEAD
-        /*
-          AuthenticationState 把身份包装成 Blazor 认证状态
-         SetAuthenticationState(stateTask) 更新 Provider 状态，并发送变化通知,
-        并且将里面的stateTask发送给ValidateAuthenticationStateAsync
-         
-         ClaimsPrincipal 是 .NET 提供的类，用来表示当前操作的用户身份。
-         ClaimsPrincipal：表示用户
-            └── ClaimsIdentity：这个用户的一份身份
-                ├── AuthenticationType：认证类型
-                └── Claims：身份中的声明
-                    ├── sub：用户 ID
-                    ├── name：用户名
-                    └── sst：安全戳
-         
-         
-         */
-
-=======
         /*当前的状态里面的属性有：
          * AuthenticationState
             └── User：ClaimsPrincipal
@@ -151,7 +132,6 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
          */
         /*设置 Provider 的认证状态并通知组件；
          * 当前页面会重新判断授权，之后访问其他页面时，也会使用最新身份检查那个页面的授权要求。 */
->>>>>>> Harry
     }
 
     //是当管理员修改用户状态后，正在登录的用户进行下线功能  
@@ -182,9 +162,6 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
             var pair = result.Success ? result.Value : null;
             if (pair is null) { SetPrincipal(Anonymous); initialized = true; return; }
             var principal = await tokens.ValidateAsync(pair.AccessToken);
-<<<<<<< HEAD
-            if (principal is not null && await snapshots.GetAsync(principal) is null)
-=======
             /*principal是浏览器中的权限
              * 
              * ClaimsPrincipal：用户主体
@@ -213,19 +190,12 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
                └── Claims：便于枚举所有身份中的声明
             */
             if (principal is not null && !await IsSessionAllowedAsync(principal))
->>>>>>> Harry
             {
                 await storage.DeleteAsync(StorageKey); SetPrincipal(Anonymous); initialized = true; return;
             }
-<<<<<<< HEAD
-            // Another tab changed account: don't let this circuit execute as the old account.
-            if (initialized && current.Principal.Identity?.IsAuthenticated == true && principal is not null &&
-                current.Principal.FindFirstValue("sub") != principal.FindFirstValue("sub"))
-=======
          
             if (IsDifferentAccount(principal))
                 // 记录本电路绑定的账号；变成匿名后也不能在下一次同步时悄悄切换账号。
->>>>>>> Harry
             {
                 SetPrincipal(Anonymous); return;
             }
@@ -246,9 +216,6 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
         }
     }
 
-<<<<<<< HEAD
-    // Login is deliberately not a JS-invokable credential API.
-=======
     // 已保存的 JWT 和自动刷新也不能绕过登录时段限制。
     private async Task<bool> IsSessionAllowedAsync(ClaimsPrincipal principal)
     {
@@ -268,7 +235,6 @@ public sealed class JwtAuthenticationStateProvider : RevalidatingServerAuthentic
     
     
     // 传入JWT令牌，无错误的就直接放入浏览器中并且放入身份Provider中
->>>>>>> Harry
     public async Task LoginAsync(string userName, string password)
     {
         var pair = await auth.LoginAsync(userName, password);
