@@ -1,7 +1,4 @@
 @page "/"
-<<<<<<< HEAD
-@attribute [Authorize]
-=======
 @attribute [Authorize(Policy = "SESSION:valid")]
 @*访问当前 Blazor 页面时，用户必须通过名为 SESSION:valid 的授权策略检查。
 你使用 AuthorizeRouteView 组件
@@ -23,7 +20,6 @@ Blazor 渲染这个组件，执行它已有的代码
 context.Succeed(requirement);只有到这里的才表示可以通过，所以本质上就是进入一个函数，这个函数就是把自己的JWT放入
 然后调用Redis去查找快照，然后再进行判断，最后调用context.Succeed(requirement);表示可以通过
 *@
->>>>>>> Harry
 @inject CurrentUserContext Current
 @inject UserAuthSnapshotService Snapshots
 @inject UserManagementService Users

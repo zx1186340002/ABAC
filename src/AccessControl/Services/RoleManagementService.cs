@@ -14,14 +14,9 @@ public sealed class RoleManagementService(IDbContextFactory<AuthDbContext> facto
     {
         await authorizer.RequireSuperAdminAsync("role:manage");
         await using var db = await factory.CreateDbContextAsync();
-<<<<<<< HEAD
-        var roles = await db.Roles.AsNoTracking().Include(r => r.RolePermissions).OrderBy(r => r.Code).ToListAsync();
-        return roles.Select(r => new RoleRow(r.Id, r.Code, r.Name, r.DataScope, r.IsEnabled, r.RolePermissions.Select(p => p.PermissionId).ToArray())).ToList();
-=======
         var roles = await db.Roles.AsNoTracking().Include(r => r.RolePermissions).OrderBy(r => r.Name).ToListAsync();
         //Include(r => r.RolePermissions)	同时加载角色对应的 SysRolePermission 关联记录
         return roles.Select(r => new RoleRow(r.Id, r.Code, r.Name, r.DataScope, r.IsEnabled, r.RolePermissions.Select(p => p.PermissionId).ToArray(), r.ScopeAttributeCode)).ToList();
->>>>>>> Harry
     }
     public async Task<List<PermissionRow>> PermissionsAsync()
     {

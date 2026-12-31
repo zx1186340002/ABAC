@@ -15,18 +15,12 @@ else
     <Router AppAssembly="typeof(Program).Assembly">
         <Found Context="routeData">
             <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(MainLayout)">
-<<<<<<< HEAD
-                <NotAuthorized Context="state">
-                    @if (state.User.Identity?.IsAuthenticated != true) { <RedirectToLogin /> }
-                    else { <div class="card"><h1>无权访问</h1><p>当前账号没有此页面所需的权限。</p></div> }
-=======
               @*下面表示的是 [Authorize]没有通过*@
                 <NotAuthorized>
                     <AuthorizeView Context="routeState">
                         <Authorized><div class="card"><h1>无权访问</h1><p>当前账号没有此页面所需的权限，或已超出允许访问时段。</p></div></Authorized>
                         <NotAuthorized><RedirectToLogin /></NotAuthorized>
                     </AuthorizeView>
->>>>>>> Harry
                 </NotAuthorized>
             </AuthorizeRouteView>
             <FocusOnNavigate RouteData="routeData" Selector="h1" />
